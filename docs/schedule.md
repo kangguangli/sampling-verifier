@@ -55,13 +55,19 @@ All fields are required for a standalone schedule. The example below uses a unit
 | `reduction`, `prefix` | `linear` adds left to right. `tree` combines adjacent pairs and carries an unpaired tail forward. Each tree prefix reduces only the entries in that prefix. |
 | `target` | `unit` uses k/2²⁴. `scaled` multiplies that value by the computed total and rounds the product once to FP32. |
 | `fallback` | On a local miss, `last_positive` picks the last token with positive post-cast weight in the winning tile. `row_end` picks the final vocabulary index. |
-| `budget` | Maximum integer displacement along the probability axis. The support check always applies. |
+| `budget` | Optional maximum integer displacement along the probability axis. The support check always applies. |
 
 The four format fields accept `fp32`, `fp16` and `bf16`. The model uses round-to-nearest, ties-to-even, including FP16 subnormals. It models finite, nonnegative probabilities and preserves subnormals. It does not model NaNs or hardware flush-to-zero modes.
 
 Tile masses accumulate left to right in `reduce` precision. The sampler selects the first tile whose cumulative mass strictly exceeds the target. If none crosses, it uses the last tile with positive mass. If every tile mass vanishes, the interpreter starts with tile zero.
 
 The sampler converts the preceding tile mass sum to `scan` precision, adds it to each local prefix, and rounds. The first post-cast positive item whose resulting prefix strictly exceeds the target wins. The [two-level model](model.md) instead subtracts the preceding mass from the target. The two expressions agree in real arithmetic and can round differently.
+
+## Infer the maximum for one row
+
+Omit `budget` or use `null` in the plan. `cover` examines the endpoints of each nonempty interval on which the model emits the same token. A zero-weight output takes priority. Otherwise the certificate proves an upper bound for every legal draw and exhibits a draw attaining it. Read `max_grid` and `k` in `result.json`. The bound applies to those weights and that schedule only.
+
+`simulate` labels a numerical discrepancy `DEVIATION` in this mode. `synthesize` searches across rows for a discrepancy, maximizes over the proposed row's draws and asks for strictly larger displacements while solver time remains. A support violation terminates this search. A certified witness remains a lower bound on the worst case across rows, even if a later query times out.
 
 ## Search all weights in a bounded domain
 

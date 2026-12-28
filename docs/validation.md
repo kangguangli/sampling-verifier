@@ -8,7 +8,7 @@ A report answers two different questions. Did any observation violate the declar
 
 | Exit | `tools.audit run`, `finish` or `recorded` |
 |---|---|
-| 0 | All observations met the contract, with no unresolved group. |
+| 0 | No checked constraint failed and no result remains unresolved. A measurement without a budget makes no numerical acceptance claim. |
 | 1 | The run failed. Check input validity, device availability, file integrity and proof errors. A report may be missing. |
 | 2 | At least one hard violation, numerical overrun or statistical overrun occurred. Check `incomplete` in `report.json` for additional unresolved results. |
 | 3 | No definite failure, but at least one result is inconclusive. Causes include a solver timeout, an interval straddling a boundary, an unstable repeat or a model witness that could not be placed in the device domain. |
@@ -20,6 +20,7 @@ For example, the [CPU suite](../plans/cpu.json) can return 2 and the subsequent 
 | Verdict | Meaning |
 |---|---|
 | `EXACT` | The checker found exact agreement on the checked quantities. |
+| `DEVIATION`, `STAT_MEASURED` | A numerical difference or an empirical interval was measured without an acceptance limit. |
 | `WITHIN` | The output meets the configured tolerances. |
 | `OVER` | A numerical bound exceeds its budget. Check the chosen tie and rounding policies before diagnosing a defect. |
 | `NO_SUPPORT` | A token with zero weight or a masked token was selected. A positive grid budget never permits this. |
@@ -29,6 +30,16 @@ For example, the [CPU suite](../plans/cpu.json) can return 2 and the subsequent 
 | `STAT_WITHIN`, `STAT_OVER`, `STAT_INCONCLUSIVE` | The statistical confidence interval lies inside, outside, or across the budget. |
 
 Read the primary and follow-up columns separately. Primary observations include generated inputs and mutations. Follow-ups include reduction attempts and repeated measurements. Search concentrates on difficult regions, so the fraction of failing probes cannot estimate production failure rates.
+
+## Measure without a budget
+
+Omit the entire `budget` object or use `null`. For `recorded`, omit `--grid`. For a standalone `grade` record, omit both `grid` and `tv_ppm`. Explicit zeros request exact comparison. Empty or partial budget objects are invalid.
+
+The search retains examples with large numerical differences alongside structural failures. The report gives separate `worst` entries for grid displacement, TV and normalization error, when applicable. Each entry identifies a measured row. The maxima can occur on different rows. Hard failures, unresolved results and conflicting repeats are excluded from these extrema. A logit enclosure may only certify a lower bound on the deviation. A nonzero observation certificate rechecks the data and the measurement. It makes no claim of numerical acceptability. For a specified CDF row and schedule, [cover](schedule.md#infer-the-maximum-for-one-row) can also prove an exact maximum over all supported draws.
+
+`rounding` is a diagnostic hypothesis. A matching CDF schedule must fit the physical row. The independent replays try linear and adjacent-pair FP32 sums and a wide accumulator with rounded prefixes. They test unit and scaled targets, direct division and rounded reciprocals where applicable. The logit replay rounds high-precision softmax probabilities to FP32. A clamp or fallback is reported separately. When every probability is an integer multiple of 2⁻²⁴ and the total is one, every subset sum is exactly representable in FP32. An incorrect strict inverse-CDF result in that case needs another explanation beyond ordinary FP32 additions.
+
+An unmatched model leaves the cause open. A successful replay shows compatibility with a computation order. It does not identify the hardware instruction sequence. The Python diagnostics run after Lean grading and cannot change a hard verdict. Frequency reports without a budget use 99% simultaneous intervals under the independent-draw assumption. [Stream checks](streams.md) probe that assumption separately.
 
 ## Choose an error budget
 

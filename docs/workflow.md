@@ -16,7 +16,7 @@ An audit has three stages. The host prepares questions, a device runs the sample
 
 The host needs Lean, Lake and Python 3.11+. Install Z3 on the host for solver-guided queries. The execution machine needs Python 3.11+, PyTorch and the selected adapter's dependencies. Run commands from the repository root. Use a fresh output directory for each experiment.
 
-## Define the four inputs
+## Define the contract and the device
 
 Save this example as `small.json`. A plan file may also contain a JSON array of such objects.
 
@@ -33,7 +33,7 @@ Save this example as `small.json`. A plan file may also contain a JSON array of 
 |---|---|
 | `algorithm` | Which contract applies? A CDF plan can include a [schedule](schedule.md) for generating model witnesses. The adapter still has to run each input. |
 | `domain` | Which vocabulary sizes and values are legal? Probability rows have denominator `2^bits`, with `bits` from 24 to 40. They must sum to one and be exactly representable in `input`, one of `fp32`, `fp16` or `bf16`. |
-| `budget` | How much error is allowed? `grid` counts steps of 2⁻²⁴. Filters also take `tv_ppm`, a total variation and normalization tolerance in parts per million. 1,000 ppm equals 0.1%. |
+| `budget` | Optional. Omit it or use `null` for [measurement mode](validation.md#measure-without-a-budget). With an explicit limit, `grid` counts steps of 2⁻²⁴. Filters also require `tv_ppm` for total variation and normalization error in parts per million. |
 | `kernel` | Which function and device should run? `torch` uses ordinary PyTorch arithmetic. Lean computes the reference separately. Only load adapters you trust. |
 
 For `cdf`, `topk` and `topp`, `representation = logits` converts each positive weight to its centered log probability, rounds to the input format, and masks zeros. The checker uses the actual rounded values. Its [integer exponential enclosure](../ExpInterval.lean) has a [real-valued proof](../theory/Sampling/ExpBounds.lean) for centered scores from −64 to 0.
@@ -87,7 +87,7 @@ The [plan validator](../tools/problems.py) checks the supported fields. Set `--t
 | `gumbel` | Inject one uniform draw per live token. Compare integer powers to determine the winner. The budget bounds the maximum change per coordinate needed to make the observed winner possible. |
 | `reject` | Given a draft law q and target p, accept a proposal when u × q < p at its ID. Sample from the positive residual on the first rejection or the bonus row after full acceptance. |
 | `target` | Use a point-mass proposal. Accept when u ≤ p at the proposed ID. For both chain contracts, `depth` counts draft tokens and the verification width is `depth + 1`. |
-| `counts` | For a sampler with internal randomness, collect `samples` draws. Set `tv_ppm` and the family significance level `alpha_ppm` in the budget. |
+| `counts` | Collect `samples` draws. A supplied budget requires `tv_ppm` and family significance `alpha_ppm`. Omission gives a 99% simultaneous interval. For dependence between positions use [stream checks](streams.md). |
 
 Top-P defaults to `prefix` and Min-P to `exact`. Match the rule to the kernel before interpreting discrepancies. Under `all` or `fp32`, the audit also grades the same outputs against the alternative `prefix` or `exact` rule. It saves that comparison in `ideal-grades.json`. Only the declared contract determines the audit verdict.
 

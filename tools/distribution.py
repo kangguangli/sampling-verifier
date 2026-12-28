@@ -7,7 +7,7 @@ def assess_counts(
     weights: list[int],
     counts: list[int],
     *,
-    tv_ppm: int,
+    tv_ppm: int | None,
     alpha_ppm: int,
     comparisons: int,
 ) -> dict:
@@ -30,7 +30,7 @@ def assess_counts(
         raise ValueError("weights and counts must be nonempty lists of equal length")
     if any(type(x) is not int or x < 0 for x in weights + counts):
         raise ValueError("weights and counts must contain nonnegative Python ints")
-    if type(tv_ppm) is not int or not 0 <= tv_ppm <= scale:
+    if tv_ppm is not None and (type(tv_ppm) is not int or not 0 <= tv_ppm <= scale):
         raise ValueError("tv_ppm must be an integer between 0 and 1000000")
     if type(alpha_ppm) is not int or not 0 < alpha_ppm < scale:
         raise ValueError("alpha_ppm must be an integer between 0 and 1000000 exclusive")
@@ -69,6 +69,8 @@ def assess_counts(
     )
     if unsupported:
         status = "NO_SUPPORT"
+    elif tv_ppm is None:
+        status = "MEASURED"
     elif lower_ppm > tv_ppm:
         status = "OVER"
     elif upper_ppm <= tv_ppm:

@@ -79,8 +79,9 @@ def query(config, path, options):
             **a["schedule"],
             "input": d["input"],
             "bits": d["bits"],
-            "budget": config["budget"]["grid"],
         }
+        if config.get("budget") is not None:
+            plan["budget"] = config["budget"]["grid"]
         desc = path.with_suffix(".json")
         save(desc, plan)
         args = ["synthesize", desc, path, options["timeout_ms"], options["seed"]]
@@ -228,7 +229,8 @@ def reassemble(folder):
 
 def archived(src, obs, folder, grid, label):
     """Import a pair of TSVs with explicit questions and observed IDs."""
-    integer(grid, 0, 1 << 24)
+    if grid is not None:
+        integer(grid, 0, 1 << 24)
     folder.mkdir(parents=True)
     for name, f in (("input.tsv", src), ("observed.tsv", obs)):
         shutil.copyfile(f, folder / name)
@@ -246,8 +248,11 @@ def load_archive(folder):
     if kinds not in ({"prob"}, {"logit"}):
         raise ValueError("expected uniformly prob or logit TSV rows")
     kind = "cdf" if kinds == {"prob"} else "logit_cdf"
+    grid = meta["grid"]
+    if grid is not None:
+        integer(grid, 0, 1 << 24)
     if kind == "cdf":
-        lean("check", src, obs, meta["grid"], allowed=(0, 2))
+        lean("check", src, obs, *([] if grid is None else [grid]), allowed=(0, 2))
     records = []
     for question, row in zip(source, obs.read_text().splitlines(), strict=True):
         if row.rsplit("\t", 1)[0] != question:
@@ -272,7 +277,10 @@ def load_archive(folder):
             )
     yield (
         {
-            "config": {"algorithm": {"name": kind}, "budget": {"grid": meta["grid"]}},
+            "config": {
+                "algorithm": {"name": kind},
+                "budget": None if grid is None else {"grid": grid},
+            },
             "solver": {"status": "ARCHIVE"},
         },
         {"device": "archived", "adapter": meta["label"]},
@@ -437,7 +445,7 @@ def main():
     p.add_argument("source", type=Path)
     p.add_argument("observed", type=Path)
     p.add_argument("folder", type=Path)
-    p.add_argument("--grid", required=True, type=int)
+    p.add_argument("--grid", type=int, help="optional acceptance limit in coin steps")
     p.add_argument("--label", required=True)
     subs.add_parser("finish").add_argument("folder", type=Path)
     subs.choices["finish"].add_argument(

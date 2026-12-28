@@ -35,7 +35,7 @@ def readRuns (weights : String) (width : Nat) : IO Runs := do
     throw (IO.userError "invalid shape, normalization or FP32 representation")
   return runs
 
-def check (inputs observed : String) (budget : Nat) : IO UInt32 := do
+def check (inputs observed : String) (budget : Option Nat) : IO UInt32 := do
   let src ← IO.FS.Handle.mk inputs .read
   let raw ← IO.FS.Handle.mk observed .read
   let mut failures := 0
@@ -65,9 +65,10 @@ def check (inputs observed : String) (budget : Nat) : IO UInt32 := do
       let d := max (boundary runs i - k) (k+1 - boundary runs (i+1))
       let status := if token < 0 || i ≥ width then "INVALID"
         else if prefixAt runs i == prefixAt runs (i+1) then "NO_SUPPORT"
-        else if d > budget then "OVER"
+        else if budget.isNone then (if i == ref then "EXACT" else "DEVIATION")
+        else if d > budget.getD 0 then "OVER"
         else if i == ref then "EXACT" else "WITHIN"
-      if status != "EXACT" && status != "WITHIN" then failures := failures + 1
+      if !["EXACT","WITHIN","DEVIATION"].contains status then failures := failures + 1
       checked := checked + 1
       IO.println <| Lean.Json.compress <| Lean.Json.mkObj [
         ("row", .str key), ("k", Lean.toJson k), ("observed", Lean.toJson token),

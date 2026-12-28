@@ -4,6 +4,7 @@ import Selection
 import Schedule
 import GridCover
 import Contract
+import StreamCheck
 import Lean.Data.Json
 
 open SamplingSearch Model
@@ -14,8 +15,9 @@ def usage : String :=
   "samplecheck simulate PLAN.json ROWS.jsonl | synthesize PLAN.json OUT [TIMEOUT_MS [SEED]]\n" ++
   "samplecheck cover PLAN.json WEIGHTS.json OUT\n" ++
   "samplecheck grade RECORDS.jsonl | attest ONE.json OUT | reprove MODEL_DIR OUT\n" ++
+  "samplecheck streams COUNTS.jsonl [OUT]\n" ++
   "samplecheck replay TILE BITS BUDGET K W0 W1 ...\n" ++
-  "samplecheck check INPUT.tsv OBSERVED.tsv BUDGET\n" ++
+  "samplecheck check INPUT.tsv OBSERVED.tsv [BUDGET]\n" ++
   "samplecheck topk SIZE K OUT | topp SIZE OUT | minp SIZE M_NUM OUT\n" ++
   "samplecheck gumbel RATIO FLOOR_DEN OUT | reject OUT\n" ++
   "BITS is the denominator exponent (24..40). BUDGET is in 24-bit grid points."
@@ -203,18 +205,24 @@ def decodeRecord {α : Type} [Lean.FromJson α] [Lean.ToJson α] (s : String) : 
   unless Lean.toJson v == j do throw (IO.userError "unexpected field or value")
   return v
 
-def readPlan (file : String) : IO Schedule.Plan := do
-  let p : Schedule.Plan ← decodeRecord (← IO.FS.readFile file)
+def readPlan (file : String) : IO (Schedule.Plan × Bool) := do
+  let j ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile file))
+  let fields ← IO.ofExcept j.getObj?
+  let explore := (fields.get? "budget").getD Lean.Json.null == Lean.Json.null
+  let input := if explore then Lean.Json.obj (fields.insert "budget" (Lean.toJson 0)) else j
+  let p : Schedule.Plan ← decodeRecord input.compress
   unless p.valid do throw (IO.userError "bad geometry, format, order, target or fallback")
-  return p
+  return (p,explore)
 
-def simulatePlan (p : Schedule.Plan) (file : String) : IO UInt32 := do
+def simulatePlan (p : Schedule.Plan) (explore : Bool) (file : String) : IO UInt32 := do
   let rows ← IO.FS.lines file
   if rows.isEmpty then throw (IO.userError "no input rows")
   for line in rows do
     let r : Schedule.Row ← decodeRecord line
     unless Schedule.legal p r do throw (IO.userError "row outside the declared domain")
-    IO.println (Lean.toJson (Schedule.simulate p r)).compress
+    let t := Schedule.simulate p r
+    let result := if explore && t.status == "OVER" then {t with status:="DEVIATION"} else t
+    IO.println (Lean.toJson result).compress
   return 0
 
 def planDeclaration (p : Schedule.Plan) : String :=
@@ -223,22 +231,30 @@ def planDeclaration (p : Schedule.Plan) : String :=
   s!"def plan : Schedule.Plan := ⟨{p.size},{p.tile},{p.bits},{typed},{p.budget}⟩\n"
 
 def scheduleWitness (p : Schedule.Plan) (dir : System.FilePath)
-    (k : Nat) (xs : List Nat) : IO Unit := do
+    (k : Nat) (xs : List Nat) (explore : Bool := false) : IO Unit := do
   let r : Schedule.Row := ⟨xs,k⟩
   unless Schedule.legal p r do throw (IO.userError "invalid schedule model")
   let t := Schedule.simulate p r
   unless Schedule.violation p r t.observed t.reference t.gap do
     throw (IO.userError "schedule candidate failed independent replay")
+  let measurement := explore && t.status != "NO_SUPPORT"
+  let claim := if measurement then
+      s!"theorem checked : Schedule.legal plan row = true ∧\n" ++
+      s!"    (Schedule.simulate plan row).observed = {t.observed} ∧\n" ++
+      s!"    (Schedule.simulate plan row).reference = {t.reference} ∧\n" ++
+      s!"    (Schedule.simulate plan row).gap = {t.gap} := by\n"
+    else s!"theorem checked : Schedule.violation plan row {t.observed} {t.reference} {t.gap} = true := by\n"
   let proof := "import Schedule\nset_option maxRecDepth 100000\nset_option maxHeartbeats 12000000\n" ++
     planDeclaration p ++
-    s!"def row : Schedule.Row := ⟨{xs}, {k}⟩\n" ++
-    s!"theorem checked : Schedule.violation plan row {t.observed} {t.reference} {t.gap} = true := by\n" ++
+    s!"def row : Schedule.Row := ⟨{xs}, {k}⟩\n" ++ claim ++
     "  decide +kernel\n#print axioms checked\n"
   certify dir proof
   saveInput dir (Schedule.planDomain p) xs k
-  IO.FS.writeFile (dir / "plan.json") ((Lean.toJson p).compress ++ "\n")
+  let fields ← IO.ofExcept (Lean.toJson p).getObj?
+  let plan := if explore then Lean.Json.obj (fields.erase "budget") else Lean.toJson p
+  IO.FS.writeFile (dir / "plan.json") (plan.compress ++ "\n")
   let json := Lean.Json.compress <| Lean.Json.mkObj [
-    ("status", .str "CERTIFIED"), ("verdict", .str t.status),
+    ("status", .str "CERTIFIED"), ("verdict", .str (if measurement then "DEVIATION" else t.status)),
     ("weights", Lean.toJson xs), ("k", Lean.toJson k), ("bits", Lean.toJson p.bits),
     ("size", Lean.toJson p.size), ("tile", Lean.toJson p.tile),
     ("observed", Lean.toJson t.observed), ("reference", Lean.toJson t.reference),
@@ -246,14 +262,19 @@ def scheduleWitness (p : Schedule.Plan) (dir : System.FilePath)
   IO.FS.writeFile (dir / "result.json") (json ++ "\n")
   IO.println json
 
-def coverPlan (p : Schedule.Plan) (weights : String) (dir : System.FilePath) : IO UInt32 := do
+def coverPlan (p : Schedule.Plan) (weights : String) (dir : System.FilePath) (explore : Bool) : IO UInt32 := do
   let xs : List Nat ← decodeRecord (← IO.FS.readFile weights)
   unless Schedule.legal p ⟨xs,1⟩ do throw (IO.userError "illegal input weights")
   if ← dir.pathExists then throw (IO.userError "choose a new output directory")
   IO.FS.createDirAll dir
   let (total,tree) := Schedule.decisions p xs
+  let goal := if explore then Schedule.worstPoint (Schedule.planDomain p) xs
+    (Schedule.drawTarget p total) tree 1 M else (0,0)
+  -- The inferred bound only enters the statement proved below. The
+  -- maximizer is checked independently and has to attain that bound.
+  let p := if explore then {p with budget:=min M goal.1} else p
   if let some k := Schedule.badPoint (Schedule.planDomain p) xs (Schedule.drawTarget p total) tree 1 M then
-    scheduleWitness p dir k xs
+    scheduleWitness (if explore then {p with budget:=0} else p) dir k xs explore
     return 2
   let proof := "import GridCover\nset_option maxRecDepth 100000\nset_option maxHeartbeats 32000000\n" ++
     planDeclaration p ++ s!"def weights : List Nat := {xs}\n" ++
@@ -262,19 +283,52 @@ def coverPlan (p : Schedule.Plan) (weights : String) (dir : System.FilePath) : I
     "    let i := (Schedule.simulate plan ⟨weights,k⟩).observed\n" ++
     "    0 < weights[i]?.getD 0 ∧ SamplingSearch.gap (Schedule.planDomain plan) weights k i ≤ plan.budget :=\n" ++
     "  Schedule.all_coins plan weights covered\n#print axioms all_coins\n"
-  certify dir proof
-  let json := Lean.Json.compress <| Lean.Json.mkObj [
-    ("status", .str "ALL_COINS"), ("coins", Lean.toJson (M-1)), ("weights", Lean.toJson xs)]
+  let extra := if explore then
+      s!"theorem attained : 0 < {goal.2} ∧ {goal.2} < Model.M ∧\n" ++
+      s!"    (Schedule.simulate plan ⟨weights,{goal.2}⟩).gap = plan.budget := by decide +kernel\n" ++
+      "#print axioms attained\n"
+    else ""
+  certify dir (proof ++ extra)
+  let summary := [("status", Lean.Json.str "ALL_COINS"), ("coins", Lean.toJson (M-1)),
+    ("weights", Lean.toJson xs)]
+  let more := if explore then [("max_grid",Lean.toJson p.budget),("k",Lean.toJson goal.2)] else []
+  let json := Lean.Json.compress (Lean.Json.mkObj (summary ++ more))
   IO.FS.writeFile (dir / "plan.json") ((Lean.toJson p).compress ++ "\n")
   IO.FS.writeFile (dir / "result.json") (json ++ "\n")
   IO.println json
   return 0
 
-def synthesizePlan (p : Schedule.Plan) (dst : String) (ms seed : Nat) : IO UInt32 := do
+def synthesizePlan (p : Schedule.Plan) (explore : Bool) (dst : String) (ms seed : Nat) : IO UInt32 := do
   unless ms > 0 && ms ≤ 4294967295 && seed ≤ 4294967295 do
     throw (IO.userError "expected positive UInt32 timeout and UInt32 seed")
+  let start ← IO.monoMsNow
   let query := Schedule.Compiler.query p ms seed
-  runSearch p.size dst query (scheduleWitness p)
+  runSearch p.size dst query fun dir k xs => do
+    unless explore do return ← scheduleWitness p dir k xs
+    -- Ask for a strictly larger displacement, sharing the time limit.
+    -- The resulting row is a certified witness, never a global upper bound.
+    let mut row := xs
+    let mut best := k
+    repeat
+      unless Schedule.legal p ⟨row,best⟩ do throw (IO.userError "illegal model")
+      let (total,tree) := Schedule.decisions p row
+      let (gap,coin) := Schedule.worstPoint (Schedule.planDomain p) row
+        (Schedule.drawTarget p total) tree 1 M
+      best := coin
+      let left := ms - ((← IO.monoMsNow) - start)
+      if gap > M || left == 0 then break
+      let next := {p with budget := gap}
+      let stronger := Schedule.Compiler.query next left seed
+      IO.FS.writeFile (dir / s!"above-{gap}.smt2") stronger
+      match ← solve (SMT.names p.size) stronger with
+      | .sat coin' xs' =>
+        let t := Schedule.simulate next ⟨xs', coin'⟩
+        unless Schedule.violation next ⟨xs',coin'⟩ t.observed t.reference t.gap do
+          throw (IO.userError "invalid improved model")
+        row := xs'
+        best := coin'
+      | .unsat | .unknown _ => break
+    scheduleWitness p dir best row true
 
 /-- Recreate the model certificate from plain numeric values. Never evaluate
     source code supplied in an observation bundle. -/
@@ -285,8 +339,8 @@ def reprove (src dst : System.FilePath) : IO UInt32 := do
   if ← dst.pathExists then throw (IO.userError "choose a new output directory")
   IO.FS.createDirAll dst
   if status == "CERTIFIED" then
-    let plan ← readPlan (src / "plan.json").toString
-    scheduleWitness plan dst k (← IO.ofExcept (data.getObjValAs? (List Nat) "weights"))
+    let (plan,explore) ← readPlan (src / "plan.json").toString
+    scheduleWitness plan dst k (← IO.ofExcept (data.getObjValAs? (List Nat) "weights")) explore
   else if status == "CERTIFIED_SENSITIVITY" then
     let family ← IO.ofExcept (data.getObjValAs? String "family")
     let pars ← IO.ofExcept (data.getObjValAs? (List Nat) "params")
@@ -303,10 +357,22 @@ def reprove (src dst : System.FilePath) : IO UInt32 := do
   unless data == regenerated do throw (IO.userError "model outcome mismatch")
   return 0
 
-def readMeasurement (s : String) : IO Contract.Record := do
-  let r : Contract.Record ← decodeRecord s
+def readMeasurement (s : String) : IO (Contract.Record × Bool) := do
+  let j ← IO.ofExcept (Lean.Json.parse s)
+  let explore := (j.getObjVal? "grid").toOption.isNone && (j.getObjVal? "tv_ppm").toOption.isNone
+  let r : Contract.Record ← if explore then do
+      let q : Contract.Sample ← IO.ofExcept (Lean.fromJson? j)
+      unless Lean.toJson q == j do throw (IO.userError "unexpected observation field")
+      pure q.exact
+    else do
+      let q : Contract.Record ← IO.ofExcept (Lean.fromJson? j)
+      unless Lean.toJson q == j do throw (IO.userError "unexpected measurement field")
+      pure q
   unless Contract.valid r do throw (IO.userError "measurement outside the input domain")
-  return r
+  return (r,explore)
+
+def verdictFor (r : Contract.Record) (explore : Bool) :=
+  if explore then Contract.measure ⟨r.problem,r.ids,r.mass⟩ else Contract.grade r
 
 def gradeMeasurements (path : String) : IO UInt32 := do
   let file ← IO.FS.Handle.mk path .read
@@ -316,7 +382,8 @@ def gradeMeasurements (path : String) : IO UInt32 := do
   repeat
     let line ← file.getLine
     if line.isEmpty then break
-    let verdict := Contract.grade (← readMeasurement line)
+    let (r,explore) ← readMeasurement line
+    let verdict := verdictFor r explore
     bad := bad || Contract.failed verdict
     uncertain := uncertain || verdict.status == "UNRESOLVED"
     count := count+1
@@ -325,14 +392,16 @@ def gradeMeasurements (path : String) : IO UInt32 := do
   return if bad then 2 else if uncertain then 3 else 0
 
 def attest (path dst : String) : IO UInt32 := do
-  let r ← readMeasurement (← IO.FS.readFile path)
-  let g := Contract.grade r
-  unless Contract.failed g do throw (IO.userError "no deterministic violation to certify")
+  let (r,explore) ← readMeasurement (← IO.FS.readFile path)
+  let g := verdictFor r explore
+  unless Contract.failed g || (explore && g.status != "UNRESOLVED") do
+    throw (IO.userError "no definite observation to certify")
   let dir := System.FilePath.mk dst
   if ← dir.pathExists then throw (IO.userError "choose a new output directory")
   IO.FS.createDirAll dir
-  certify dir (Contract.proof r g)
-  IO.FS.writeFile (dir / "observation.json") ((Lean.toJson r).compress ++ "\n")
+  certify dir (Contract.proof r g explore)
+  let data := if explore then Lean.toJson (Contract.Sample.mk r.problem r.ids r.mass) else Lean.toJson r
+  IO.FS.writeFile (dir / "observation.json") (data.compress ++ "\n")
   IO.FS.writeFile (dir / "result.json") ((Lean.toJson g).compress ++ "\n")
   IO.println (Lean.toJson g).compress
   return 0
@@ -341,19 +410,44 @@ def main (args : List String) : IO UInt32 := do
   match args with
   | ["--help"] => IO.println usage; return 0
   | ["grade", path] => gradeMeasurements path
+  | "streams" :: path :: rest => do
+    unless rest.length ≤ 1 do throw (IO.userError usage)
+    let lines ← IO.FS.lines path
+    if lines.isEmpty then throw (IO.userError "no position counts")
+    let mut proof := "import StreamCheck\nset_option maxRecDepth 100000\nset_option maxHeartbeats 20000000\n"
+    for line in lines, i in [:lines.size] do
+      let row : StreamCheck.Row ← decodeRecord line
+      let some result := StreamCheck.check row
+        | throw (IO.userError "invalid counts or unconfirmed cutoff")
+      IO.println (Lean.toJson result).compress
+      if !rest.isEmpty then
+        let statement := s!"StreamCheck.check {reprStr row} = some {reprStr result}"
+        proof := proof ++ s!"theorem counts_{i} : {statement.replace "\n" " "} := by decide +kernel\n"
+    if let [dir] := rest then
+      let dst := System.FilePath.mk dir
+      if ← dst.pathExists then throw (IO.userError "choose a new output directory")
+      IO.FS.createDirAll dst
+      certify dst proof
+    return 0
   | ["attest", path, dst] => attest path dst
   | ["reprove", src, dst] => reprove src dst
-  | ["simulate", plan, rows] => simulatePlan (← readPlan plan) rows
-  | ["cover", plan, weights, dst] => coverPlan (← readPlan plan) weights dst
+  | ["simulate", plan, rows] => do
+    let (p,explore) ← readPlan plan
+    simulatePlan p explore rows
+  | ["cover", plan, weights, dst] => do
+    let (p,explore) ← readPlan plan
+    coverPlan p weights dst explore
   | "synthesize" :: plan :: out :: rest =>
     unless rest.length ≤ 2 do throw (IO.userError usage)
-    synthesizePlan (← readPlan plan) out (← number (rest[0]?.getD "20000")) (← number (rest[1]?.getD "0"))
+    let (p,explore) ← readPlan plan
+    synthesizePlan p explore out (← number (rest[0]?.getD "20000")) (← number (rest[1]?.getD "0"))
   | "topk" :: n :: k :: out :: rest => sensitivity (.topK (← number n) (← number k)) out rest
   | "topp" :: n :: out :: rest => sensitivity (.topP (← number n)) out rest
   | "minp" :: n :: m :: out :: rest => sensitivity (.minP (← number n) (← number m)) out rest
   | "gumbel" :: ratio :: floorDen :: out :: rest => sensitivity (.gumbel (← number ratio) (← number floorDen)) out rest
   | "reject" :: out :: rest => sensitivity .reject out rest
-  | ["check", inputs, obs, budget] => Observation.check inputs obs (← number budget)
+  | ["check", inputs, obs] => Observation.check inputs obs none
+  | ["check", inputs, obs, budget] => Observation.check inputs obs (some (← number budget))
   | ["support", size, tile, bits, dst] =>
     searchSupport (← domain (← number size) (← number tile) (← number bits) 0) dst
   | "replay" :: tile :: bits :: e :: k :: ws =>

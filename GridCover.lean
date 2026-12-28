@@ -152,3 +152,26 @@ def badPoint (c : Domain) (xs : List Nat) (t : Nat → Nat) : Decision → Nat �
     (badPoint c xs t yes a mid).orElse (fun _ => badPoint c xs t no mid b)
 
 end Schedule
+
+namespace Schedule
+open Model SamplingSearch
+
+/-- For a constant output the largest interval distance occurs at an
+    endpoint. A forbidden output takes priority over every finite distance.
+    The resulting upper bound and attaining endpoint are certified separately. -/
+def worstPoint (c : Domain) (xs : List Nat) (t : Nat → Nat) : Decision → Nat → Nat → Nat × Nat
+  | .emit i _ _, a,b =>
+    if a ≥ b then (0,0)
+    else if xs[i]?.getD 0 == 0 then (M+1,a)
+    else
+      let left := gap c xs a i
+      let right := gap c xs (b-1) i
+      if left ≥ right then (left,a) else (right,b-1)
+  | .test threshold yes no, a,b =>
+    if a ≥ b then (0,0) else
+    let mid := splitAt t threshold a b
+    let l := worstPoint c xs t yes a mid
+    let r := worstPoint c xs t no mid b
+    if l.2 == 0 || r.1 > l.1 then r else l
+
+end Schedule

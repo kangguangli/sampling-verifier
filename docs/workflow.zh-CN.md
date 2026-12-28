@@ -16,7 +16,7 @@
 
 主机需要 Lean、Lake 和 Python 3.11+。使用求解器引导时，主机还需安装 Z3。执行机需要 Python 3.11+、PyTorch 和适配器依赖。在仓库根目录运行命令，每次实验使用新的输出目录。
 
-## 定义四项输入
+## 定义契约和设备
 
 将下面的例子保存为 `small.json`。同一份计划文件也可以用 JSON 数组指定多组实验。
 
@@ -33,7 +33,7 @@
 |---|---|
 | `algorithm` | 采用哪种契约？逆 CDF 可添加[计算计划](schedule.zh-CN.md) `schedule`，用于生成模型反例。设备仍需逐个执行输入。 |
 | `domain` | 哪些词表长度和数值合法？概率行以 `2^bits` 为分母，`bits` 为 24 到 40。概率之和须为 1，每项均须能用 `input` 指定的 `fp32`、`fp16` 或 `bf16` 精确表示。 |
-| `budget` | 允许多大的偏差？`grid` 以 2⁻²⁴ 为单位。筛选还需 `tv_ppm`，以百万分之一为单位约束总变差距离与归一化误差。1,000 ppm 等于 0.1%。 |
+| `budget` | 可选。省略或设为 `null` 进入[无预算观测](validation.zh-CN.md#无预算观测)。显式验收时，`grid` 以 2⁻²⁴ 为单位。筛选还需 `tv_ppm`，以百万分之一为单位约束总变差距离与归一化误差。 |
 | `kernel` | 在哪台设备运行哪个函数？`torch` 使用普通 PyTorch 浮点运算，Lean 单独计算参考。只加载可信适配器。 |
 
 对于 `cdf`、`topk`、`topp`，指定 `representation = logits` 后，正权重转为居中对数概率并按输入精度舍入，零权重被屏蔽。验证器按实收数值计算参考。[整数指数区间](../ExpInterval.lean)的[实数证明](../theory/Sampling/ExpBounds.lean)覆盖 −64 到 0 之间的居中分数。
@@ -87,7 +87,7 @@ python3 -m tools.audit verify out/staged
 | `gumbel` | 对每个活跃词注入一个均匀随机点。用整数交叉幂比较赢家。预算约束让实测赢家成为可能所需的最大逐坐标随机点改变量。 |
 | `reject` | 目标分布为 p、草稿分布为 q。候选位置满足 u × q < p 时接受，首拒绝后从正残差抽样，全接受后从 bonus 行抽样。 |
 | `target` | 使用点质量草稿，候选位置满足 u ≤ p 时接受。两种链式契约的 `depth` 均表示草稿词数，验证宽度为 `depth + 1`。 |
-| `counts` | 用于内部随机源，收集 `samples` 次抽样。预算中设置 `tv_ppm` 和整组显著性水平 `alpha_ppm`。 |
+| `counts` | 收集 `samples` 次抽样。若指定预算，需同时设置 `tv_ppm` 和整组显著性水平 `alpha_ppm`。省略则报告 99% 联合置信区间。位置相关性参见[随机流检查](streams.zh-CN.md)。 |
 
 Top-P 和 Min-P 默认分别采用 `prefix` 和 `exact`。解读差异前请先让规则与实际算子一致。若采用 `all` 或 `fp32`，验证器还会按另一套 `prefix` 或 `exact` 规则对同一批输出评分，保存为 `ideal-grades.json`。只有声明的契约决定本次判定结果。
 

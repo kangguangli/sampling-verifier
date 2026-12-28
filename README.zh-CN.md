@@ -10,6 +10,7 @@ Sampling Verifier 检查有限精度下的采样结果是否符合目标分布�
 | 能否让求解器找出超预算的分布？ | [搜索两级逆 CDF 模型](docs/model.zh-CN.md) |
 | 精度转换或阈值舍入会不会改变结果？ | [探索 Top-K、Top-P、Min-P、Gumbel-Max 与拒绝采样](docs/selection.zh-CN.md) |
 | 怎样接入现有算子，开启或关闭求解器引导？ | [运行验证与接入适配器](docs/workflow.zh-CN.md) |
+| 每次都返回合法 token，频率或相邻位置的重复率仍可能异常吗？ | [用固定分布检查三个位置](docs/streams.zh-CN.md) |
 | 如何解释和复现失败？ | [判定结果、误差预算和历史数据回放](docs/validation.zh-CN.md) |
 
 ## 从五个 token 开始
@@ -33,6 +34,8 @@ lake exe samplecheck cover examples/grid/row-end.json examples/grid/weights.json
 预期**退出码为 2**，判定为 `NO_SUPPORT`。在 `k = 16777215` 时模型返回了权重为零的 token 4，正确结果是 3。放宽格点预算也不能允许零概率输出。两次运行均保存 Lean 证书，证明范围限定在给出的模型与输入。
 
 ## 验证已有实现
+
+省略 `budget` 后，验证器自动寻找观测中的大偏差，并用候选浮点模型解释各项最大偏差。零概率和非法输出仍然报错。显式设置零预算会要求精确比较。详见[无预算观测](docs/validation.zh-CN.md#无预算观测)。
 
 [CPU 示例](plans/cpu.json)除了 Lean 和 Lake，还需要 Python 3.11+、PyTorch，以及 `PATH` 中的 `z3`。开发环境使用 Z3 5.5.0。
 

@@ -10,6 +10,7 @@ Sampling Verifier checks whether a token sampler respects its probability distri
 | Can a solver find a row that exceeds my error budget? | [Search the two-level inverse CDF model](docs/model.md) |
 | Can a cast or a rounded threshold change the result? | [Explore Top-K, Top-P, Min-P, Gumbel-Max and rejection sampling](docs/selection.md) |
 | How do I test my kernel with or without solver hints? | [Run an audit and connect an adapter](docs/workflow.md) |
+| Can legal draws still have a biased frequency or repeat too often? | [Check a fixed distribution at three positions](docs/streams.md) |
 | What does a failure mean, and can I reproduce it? | [Read verdicts, choose budgets and replay recorded data](docs/validation.md) |
 
 ## Start with five tokens
@@ -33,6 +34,8 @@ lake exe samplecheck cover examples/grid/row-end.json examples/grid/weights.json
 Expect **exit code 2** and `NO_SUPPORT`. At `k = 16777215` the model returns token 4, whose weight is zero. The correct token is 3. A grid budget cannot excuse an impossible outcome. Both runs save a Lean certificate. Each certificate applies to the stated model and inputs.
 
 ## Audit an implementation
+
+Leave out `budget` to search for large observed errors and compare the most extreme cases with candidate rounding models. Zero probability and invalid outputs still fail. An explicit budget of zero requests exact comparison. See [measurement mode](docs/validation.md#measure-without-a-budget).
 
 The [CPU suite](plans/cpu.json) requires Python 3.11+, PyTorch and `z3` on your `PATH` in addition to Lean and Lake. Development used Z3 5.5.0.
 

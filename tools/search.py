@@ -22,6 +22,7 @@ from tools.problems import (
     fresh,
     legal_row,
     near,
+    nearest,
     pack,
     problem,
     width,
@@ -61,7 +62,7 @@ def point_error(runs, token, k):
     return M + 1
 
 
-def filter_score(q, answer):
+def filter_score(q, answer, algorithm=None):
     w = dict(entries(q["weights"]))
     ids = answer["ids"]
     if any(i not in w for i in ids):
@@ -71,11 +72,18 @@ def filter_score(q, answer):
     ranked = sorted(w, key=lambda i: (-w[i], i))
     kept = set()
     before = 0
+    group = 0
+    cutoff = q["param"] * w[ranked[0]]
+    if algorithm and algorithm.get("multiply") == "fp32":
+        cutoff = nearest(cutoff)
     for j, i in enumerate(ranked):
+        if not j or w[i] != w[ranked[j - 1]]:
+            group = before
+        left = group if algorithm and algorithm.get("ties") == "all" else before
         keep = {
             "topk": j < q["param"],
-            "topp": before * M < q["param"] * D,
-            "minp": w[i] * M >= q["param"] * w[ranked[0]],
+            "topp": left * M < q["param"] * D,
+            "minp": w[i] * M >= cutoff,
         }[q["kind"]]
         if keep:
             kept.add(i)
@@ -91,6 +99,12 @@ def filter_score(q, answer):
             abs(estimate.get(i, 0) * reference - (w[i] if i in kept else 0) * total)
             for i in w
         )
+        if algorithm:
+            # Retain sub-ppm differences for the search. The final report
+            # uses the outward-rounded values computed by Lean.
+            return 2 if kept != set(ids) else 1 if l1 or total != MASS else 0, max(
+                l1 * MASS // (2 * total * reference), abs(total - MASS)
+            )
         error = max(
             l1 * PPM // (2 * total * reference), abs(total - MASS) * PPM // MASS
         )
@@ -99,7 +113,7 @@ def filter_score(q, answer):
     return (2 if kept != set(ids) else 1 if error else 0), error
 
 
-def feedback(q, answer):
+def feedback(q, answer, algorithm=None):
     """Prioritize illegal choices, then decision changes, then displacement."""
     kind = q["kind"]
     ids = answer["ids"]
@@ -108,7 +122,7 @@ def feedback(q, answer):
     if not ids or any(i < 0 or i >= size(q) for i in ids):
         return 4, M
     if kind in FILTERS:
-        return filter_score(q, answer)
+        return filter_score(q, answer, algorithm)
     if len(ids) > 1 + len(q["chain"]):
         return 4, M
     row = q["weights"]
@@ -116,11 +130,27 @@ def feedback(q, answer):
         active = dict(entries(row))
         if ids[0] not in active:
             return 3, M
-        best = None
-        for (i, w), k in zip(active.items(), q["coins"], strict=True):
-            if best is None or k ** best[2] * M**w > best[1] ** w * M ** best[2]:
-                best = (i, k, w)
-        return (2, 1) if ids[0] != best[0] else (0, 0)
+
+        def winner(offset):
+            best = None
+            for (i, w), k in zip(active.items(), q["coins"], strict=True):
+                k = min(M - 1, k + offset) if i == ids[0] else max(1, k - offset)
+                if best is None or k ** best[2] * M**w > best[1] ** w * M ** best[2]:
+                    best = (i, k, w)
+            return best[0]
+
+        if winner(0) == ids[0]:
+            return 0, 0
+        if algorithm is None:
+            return 2, 1
+        lo, hi = 0, M
+        while lo + 1 < hi:
+            mid = (lo + hi) // 2
+            if winner(mid) == ids[0]:
+                hi = mid
+            else:
+                lo = mid
+        return (2 if hi < M else 4), hi
     err = 0
     for j, s in enumerate(q["chain"]):
         i = s["draft"]
@@ -253,15 +283,16 @@ def explore(config, seeds, options, measure):
     rng = random.Random(options["seed"])
     sizes = config["domain"]["sizes"]
     counts = config["algorithm"]["name"] == "counts"
+    exploring = config.get("budget") is None
     seen = set()
     elite = []
     records = []
 
     def new_case(n):
-        # A guided run already has arbitrary weights from the solver. Give a
-        # blind CDF search an independent source of high-entropy partitions.
+        # Explore independent high-entropy partitions even when a model
+        # supplied an initial row.
         if (
-            options["blind"]
+            (options["blind"] or exploring)
             and config["algorithm"]["name"] == "cdf"
             and rng.randrange(2)
         ):
@@ -289,7 +320,7 @@ def explore(config, seeds, options, measure):
         i = len(records)
         reply = measure(external_problem(config, q), i, phase, parent)
         validate_observation(reply)
-        score = feedback(q, reply)
+        score = feedback(q, reply, config["algorithm"] if exploring else None)
         records.append(
             {
                 "problem": q,
@@ -308,6 +339,12 @@ def explore(config, seeds, options, measure):
         seen.add(ident)
         elite.append(submit(q, phase, parent))
         elite.sort(reverse=True)
+        if exploring:
+            # Leave room for supported numerical deviations even when
+            # many mutants already violate the support contract.
+            hard = [item for item in elite if item[0][0] > 2]
+            numeric = [item for item in elite if item[0][0] <= 2]
+            elite[:] = hard[:4] + numeric
         del elite[12:]
         return True
 

@@ -24,8 +24,9 @@ def integer(x, low, high):
 
 
 def validate(config):
-    fields(config, ["algorithm", "domain", "budget", "kernel"])
-    a, d, b, target = (config[k] for k in ("algorithm", "domain", "budget", "kernel"))
+    fields(config, ["algorithm", "domain", "kernel"], ["budget"])
+    a, d, target = (config[k] for k in ("algorithm", "domain", "kernel"))
+    b = config.get("budget")
     fields(target, ["adapter", "device"], ["interface"])
     for s in (target["device"], target["adapter"]):
         if not isinstance(s, str) or not s.strip():
@@ -89,14 +90,16 @@ def validate(config):
         if target.get("interface") == "sample" and d["input"] != "fp32":
             raise ValueError("sample(probs,coins) requires fp32")
     if kind == "counts":
-        fields(b, ["tv_ppm", "alpha_ppm"])
         integer(a["samples"], 1, 2**31 - 1)
-        integer(b["alpha_ppm"], 1, PPM - 1)
-    else:
-        fields(b, ["grid", "tv_ppm"] if kind in FILTERS else ["grid"])
-        integer(b["grid"], 0, M)
-    if "tv_ppm" in b:
-        integer(b["tv_ppm"], 0, PPM)
+    if b is not None:
+        if kind == "counts":
+            fields(b, ["tv_ppm", "alpha_ppm"])
+            integer(b["alpha_ppm"], 1, PPM - 1)
+        else:
+            fields(b, ["grid", "tv_ppm"] if kind in FILTERS else ["grid"])
+            integer(b["grid"], 0, M)
+        if "tv_ppm" in b:
+            integer(b["tv_ppm"], 0, PPM)
     if kind == "topk":
         integer(a["k"], 1, min(sizes))
     if kind in ("reject", "target"):
@@ -174,6 +177,20 @@ def pack(size, values):
     return out
 
 
+def nearest(x, divisor=1):
+    """Round x/divisor in units with 24 significant bits, ties to even.
+
+    All callers use exact nonnegative integers. The unit of the filter mass
+    is 2^-149, which also gives the binary32 subnormal spacing.
+    """
+    e = max(0, x.bit_length() - divisor.bit_length())
+    e -= x < divisor << e
+    step = 1 << max(0, e - 23)
+    unit = divisor * step
+    q, r = divmod(x, unit)
+    return (q + (2 * r > unit or (2 * r == unit and q % 2))) * step
+
+
 def representable(w, domain):
     digits = FORMATS[domain["input"]]
     shift = max(40 - domain["bits"], w.bit_length() - digits)
@@ -235,7 +252,7 @@ def external_problem(config, q):
 
 
 def measure_input(config, q, ids, mass):
-    b = config["budget"]
+    b = config.get("budget")
     typed = external_problem(config, q)
     # Only the oracle sees the contract choice. An adapter must not receive an
     # expected mask, a solver verdict or the allowed error.
@@ -244,13 +261,10 @@ def measure_input(config, q, ids, mass):
         typed = {**typed, "kind": typed["kind"] + "_all"}
     if a.get("multiply") == "fp32":
         typed = {**typed, "kind": "minp_fp32"}
-    return {
-        "problem": typed,
-        "ids": ids,
-        "mass": mass,
-        "grid": b.get("grid", 0),
-        "tv_ppm": b.get("tv_ppm", 0),
-    }
+    record = {"problem": typed, "ids": ids, "mass": mass}
+    if b is not None:
+        record.update(grid=b.get("grid", 0), tv_ppm=b.get("tv_ppm", 0))
+    return record
 
 
 def clamp(k):

@@ -44,3 +44,6 @@ name = "ExpInterval"
 
 [[lean_lib]]
 name = "GridCover"
+
+[[lean_lib]]
+name = "StreamCheck"

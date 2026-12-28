@@ -334,25 +334,55 @@ def grade (r : Record) : Grade := Id.run do
   | "reject" | "target" => return rejection r
   | _ => return selection r
 
-def failed (g : Grade) : Bool := !["WITHIN","EXACT","MEASURED","UNRESOLVED"].contains g.status
+def failed (g : Grade) : Bool :=
+  !["WITHIN","EXACT","MEASURED","UNRESOLVED","DEVIATION"].contains g.status
 
 def explains (r : Record) (g : Grade) : Bool :=
   valid r && failed g && grade r == g
+
+/-- A measurement without acceptance criteria. The exact comparison
+    computes the lower endpoint when the real-valued reference is enclosed.
+    Only structural violations have a failure verdict in this mode. -/
+structure Sample where
+  problem : Question
+  ids : List Int
+  mass : List Nat
+  deriving Lean.ToJson, Lean.FromJson
+
+def Sample.exact (s : Sample) : Record := ⟨s.problem,s.ids,s.mass,0,0⟩
+
+def measure (s : Sample) : Grade :=
+  let g := grade s.exact
+  if ["WITHIN","OVER","BAD_MASS"].contains g.status then {g with status := "DEVIATION"}
+  else g
+
+def measured (s : Sample) (g : Grade) : Bool := valid s.exact && measure s == g
 
 end Contract
 
 namespace Contract
 
 /-- Emit only parsed values, never user-provided source code. -/
-def proof (r : Record) (g : Grade) : String :=
+def proof (r : Record) (g : Grade) (explore : Bool := false) : String :=
   let q := r.problem
   let steps := q.chain.map fun s => s!"⟨{s.p}, {s.q}, {s.draft}, {s.coin}⟩"
   let args := String.intercalate ", " steps
+  let record := if explore then
+      s!"def record : Contract.Sample := ⟨question, {r.ids}, {r.mass}⟩\n"
+    else s!"def record : Contract.Record := ⟨question, {r.ids}, {r.mass}, {r.grid}, {r.tv_ppm}⟩\n"
+  let name := if failed g then "violation" else "observation"
+  let check := if explore then
+      if failed g then "(Contract.measured record result && Contract.failed result)"
+      else "Contract.measured record result"
+    else "Contract.explains record result"
+  let norm := if explore && !r.mass.isEmpty then
+      let error := ceil (delta r.mass.sum (2^149)*ppm) (2^149)
+      s!"theorem normalization : Contract.ceil (Contract.delta record.mass.sum (2^149)*Contract.ppm) (2^149) = {error} := by decide +kernel\n"
+    else ""
   "import Contract\nset_option maxRecDepth 100000\nset_option maxHeartbeats 24000000\n" ++
   s!"def question : Contract.Question := ⟨{reprStr q.kind}, {q.weights}, {q.param}, {q.coins}, [{args}]⟩\n" ++
-  s!"def record : Contract.Record := ⟨question, {r.ids}, {r.mass}, {r.grid}, {r.tv_ppm}⟩\n" ++
+  record ++
   s!"def result : Contract.Grade := ⟨{reprStr g.status}, {g.expected}, {g.gap}, {g.tv_ppm}⟩\n" ++
-  "theorem violation : Contract.explains record result = true := by\n" ++
-  "  decide +kernel\n#print axioms violation\n"
+  s!"theorem {name} : {check} = true := by\n  decide +kernel\n#print axioms {name}\n" ++ norm
 
 end Contract
