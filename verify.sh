@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 lake --wfail build
-lake env leanchecker -v Model Check Observe Selection ReusableCDF Limits Specialize Floor
+lake env leanchecker -v Model Check Observe Encode Selection Schedule GridCover Contract ExpInterval ReusableCDF Limits Specialize Floor
 for f in examples/*/Witness.lean; do
     lake env lean "$f"
 done
@@ -15,7 +15,7 @@ if [ "${1:-}" = "--theory" ]; then
     lake "${args[@]}" --wfail build
     # Each target imports Mathlib into its own environment. Load them in
     # sequence so the checker does not map four copies concurrently.
-    for module in Sampling.CDF Sampling.Filters Sampling.Laws Sampling.GumbelRace; do
+    for module in Sampling.CDF Sampling.Filters Sampling.Laws Sampling.GumbelRace Sampling.ExpBounds; do
         lake "${args[@]}" env leanchecker -v "$module"
     done
 fi

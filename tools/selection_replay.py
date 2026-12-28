@@ -17,6 +17,8 @@ def inputs(data, device):
     f = data["family"]
     k = data["k"]
     ws = data["values"]
+    if f == "reject":
+        return torch.tensor(ws, dtype=torch.float32, device=device) / 2**24, k / 2**24
     if f == "gumbel":
         r, d = data["params"]
         return torch.tensor([k, ws[0]], dtype=torch.float32, device=device) / 2**24, (
@@ -33,6 +35,9 @@ def inputs(data, device):
 
 
 def torch_select(profile, x, param):
+    if profile == "reject":
+        accepted = param * x[1] < x[0]
+        return torch.stack((accepted, ~accepted))
     if profile == "topK":
         order = torch.argsort(x.bfloat16(), descending=True, stable=True)
         keep = torch.zeros_like(x, dtype=torch.bool)

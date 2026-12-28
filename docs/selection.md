@@ -10,7 +10,7 @@ lake exe samplecheck gumbel 2 10000000 out/g
 python3 tools/selection_replay.py out/{k,p,m,g}/result.json --device cpu --adapter torch
 ```
 
-这四项搜索的目标是找到选择结果改变的输入。CERTIFIED_SENSITIVITY 说明两种明确的计算语义在该输入上给出了不同掩码。是否算实现缺陷，还要看算子约定采用哪种语义。命令的超时为 20 秒，超时返回 UNKNOWN。
+这些搜索的目标是找到选择结果改变的输入。CERTIFIED_SENSITIVITY 说明两种明确的计算语义在该输入上给出了不同掩码。是否算实现缺陷，还要看算子约定采用哪种语义。求解默认限时 20 秒，可在输出目录后附加毫秒数和种子。超时返回 UNKNOWN。
 
 ## Top-K
 
@@ -39,6 +39,12 @@ python3 tools/selection_replay.py out/{k,p,m,g}/result.json --device cpu --adapt
 对正数 u、v < 1，第二个 token 胜出等价于 u < vʳ。可以把这个条件写成整数不等式，避免在 SMT 中近似 log。实数等价关系由 [second_wins](../theory/Sampling/GumbelRace.lean) 证明。
 
 [这个例子](../examples/gumbel/result.json)取 r = 2、u = 1 / 2²⁴、v = 5305 / 2²⁴。在 u 上应用 10⁻⁷ 的下限后，赢家由 1 变为 0。只说明给定随机点对截断敏感。没有证明设备 RNG 能生成这对随机点，也没有量化完整分布的偏差。
+
+## 拒绝采样
+
+`lake exe samplecheck reject out/r` 搜索双词分布的候选概率 p、草稿概率 q 和接受随机数 u。三者都在 24 位网格上。严格的比较规则为 u × q < p。因 p 可精确表示，只有精确乘积低于 p 而舍入到 p 时才可能改变判定。约束根据 p 下方的浮点间距构建半个 ULP 的区间，包含偶数舍入的并列条件。Lean 用实际乘法和舍入复判。
+
+在[归档输入](../examples/reject/Witness.lean)中，以 2²⁴ 为分母，p、q、u 的分子依次为 902113、14433340、1048610。精确乘积在 2⁻⁴⁸ 单位下只比阈值小 8。精确比较接受，FP32 比较拒绝。是否超过预算还要结合后续抽样结果判断。
 
 ## 接入真实实现
 

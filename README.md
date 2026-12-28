@@ -4,6 +4,34 @@
 
 主求解器搜索两级逆 CDF。**每个权重和随机点都是求解变量。** 输入不需要预选峰值位置、分布族、错误 token 或具体故障分支。
 
+## 一条命令检查实测结果
+
+从 [CPU 示例](plans/cpu.json) 开始，填写算法、合法输入域、误差预算和适配器。主机需要 Lean 4.35、Python 3.11+。引导搜索使用 Z3，执行示例需要 PyTorch。输出目录必须不存在。
+
+```sh
+python3 -m tools.audit run plans/cpu.json out/cpu
+python3 -m tools.audit verify out/cpu
+```
+
+第一条命令会有意探测精度边界，发现超限时返回 2。请查看 `out/cpu/report.md`。第二条在本地重建每一步问题和 Lean 证书，不调用设备。成功代表存档可复验，报告保留原始失败。
+
+| 想做的事 | 入口 |
+|---|---|
+| 关闭求解引导，只靠输入域和黑盒反馈发现问题 | `python3 -m tools.audit run plans/blind.json out/blind --blind --steps 4096` |
+| 使用已安装的 TokenSpeed 测真实设备 | [CUDA 配置](plans/cuda.json) · [Ascend 配置](plans/ascend.json) |
+| 在主机求解，在另一台机器执行 | [分阶段工作流、适配器和判定规则](docs/workflow.md) |
+| 回放已有的输入和 token 记录 | `python3 -m tools.audit recorded input.tsv observed.tsv out/replay --grid 1 --label baseline` |
+| 核验固定概率行的每一个合法随机点 | [模型配置与全随机点证明](docs/schedule.md) |
+
+## 固定输入的全随机点证明
+
+```sh
+lake exe samplecheck cover examples/grid/plan.json examples/grid/weights.json out/covered
+lake exe samplecheck cover examples/grid/row-end.json examples/grid/weights.json out/failed
+```
+
+两份计划只改变扫描漏选后的返回规则。第一份证明 16,777,215 个合法随机点全部符合支持集与一格位移预算。第二份找到第 4 项概率为零却被选中的反例。两条命令均保存可复核的 `Witness.lean`。范围限于**给定权重和计算模型**，没有宣称硬件二进制等价或任意权重都正确。
+
 ## 五分钟内复验
 
 安装 [Lean 与 Lake](https://lean-lang.org/install/) 和可执行的 Z3。工具链由 `lean-toolchain` 固定。开发时使用 Lean 4.35.0 和 Z3 5.5.0。核心模型与证书不依赖 Python、Mathlib 或 GPU。
@@ -42,15 +70,16 @@ lake env lean out/support/Witness.lean
 
 [归档证书](examples/row-end/Witness.lean)中，末项 7 的概率为零。Lean 证明任何整数随机点都不属于该项的参考区间，指定随机点却会让模型返回 7。改为取当前块最后一个正权重项时，这个例子返回 6。真实设备的加法次序、比较规则和漏选处理仍要单独核对。
 
-## Top-K、Top-P、Min-P 与 Gumbel-Max
+## 筛选、Gumbel-Max 与拒绝采样
 
-另有四种有界搜索，分别隔离比较前的 BF16 转换、FP32 前缀舍入、FP32 阈值乘法和随机数下限。样例改变了候选集合或赢家。具体参数、适用前提与外部回放接口见[边界实验](docs/selection.md)。
+另有五种有界搜索，分别隔离比较前的 BF16 转换、FP32 前缀舍入、FP32 阈值乘法、随机数下限和接受乘积的舍入。具体参数、适用前提与外部回放接口见[边界实验](docs/selection.md)。
 
 ```sh
 lake exe samplecheck topk 4 2 out/k
 lake exe samplecheck topp 4 out/p
 lake exe samplecheck minp 3 12582912 out/m
 lake exe samplecheck gumbel 2 10000000 out/g
+lake exe samplecheck reject out/r
 ```
 
 ## 选择要验证的范围

@@ -10,17 +10,20 @@ inductive Profile where
   | topP (n : Nat)
   | minP (n m : Nat)
   | gumbel (ratio floorDen : Nat)
+  | reject
   deriving Repr
 
 def Profile.nvars : Profile → Nat
   | .topK n _ | .topP n | .minP n _ => n
   | .gumbel _ _ => 1
+  | .reject => 2
 
 def Profile.valid : Profile → Bool
   | .topK n k => 0 < k && k < n
   | .topP n => 1 < n
   | .minP n m => 1 < n && 0 < m && m ≤ M
   | .gumbel r d => 2 ≤ r && r ≤ 8 && 1 < d
+  | .reject => true
 
 /-- All inputs to this conversion are nonnegative normal dyadics or zero. -/
 def castBF16 (x : Nat) : Nat :=
@@ -65,6 +68,7 @@ def legal (p : Profile) (k : Nat) (xs : List Nat) : Bool :=
         xs.all (fun x => rn (x * 2^55) == x * 2^55)
     | .minP _ m => k == m && xs.sum == M && sorted xs
     | .gumbel _ _ => 0 < k && k < M && 0 < xs.headD 0 && xs.headD 0 < M
+    | .reject => 0 < k && k < M && 0 < xs[0]! && xs[0]! < xs[1]! && xs[1]! < M
 
 def masks (p : Profile) (k : Nat) (xs : List Nat) : List Bool × List Bool :=
   match p with
@@ -72,6 +76,12 @@ def masks (p : Profile) (k : Nat) (xs : List Nat) : List Bool × List Bool :=
   | .topP _ => (topP xs k false, topP xs k true)
   | .minP _ m => (minP xs m false, minP xs m true)
   | .gumbel r d => (gumbel r 0 k (xs.headD 0), gumbel r d k (xs.headD 0))
+  | .reject =>
+    let prod := k * xs[1]! * 2^32
+    let cutoff := xs[0]! * step
+    let a := decide (prod < cutoff)
+    let b := decide (rn prod < cutoff)
+    ([a,!a],[b,!b])
 
 def differs (p : Profile) (k : Nat) (xs : List Nat) : Bool :=
   legal p k xs && (masks p k xs).1 != (masks p k xs).2
@@ -99,7 +109,7 @@ def generate (p : Profile) (timeout seed : Nat) : Program Unit := do
   let mut xs := #[]
   for i in [:p.nvars] do xs := xs.push (← variableOf s!"w{i}")
   let mut different := #[]
-  if !isNoise then
+  if !isNoise && !(match p with | .reject => true | _ => false) then
     let denom := match p with | .topP .. => 2*M | _ => M
     requireThat s!"(= (+ {String.intercalate " " xs.toList}) {denom})"
     for i in [:xs.size] do
@@ -137,6 +147,19 @@ def generate (p : Profile) (timeout seed : Nat) : Program Unit := do
     let a ← bindInt "a" s!"(ite (< (* k {den}) {M}) {M} (* k {den}))"
     let b ← bindInt "b" s!"(ite (< (* w0 {den}) {M}) {M} (* w0 {den}))"
     different := #[s!"(xor (< (* k {M^(r-1)}) {pow "w0" r}) (< (* {a} {(M*den)^(r-1)}) {pow b r}))"]
+  | .reject =>
+    requireThat s!"(< 0 k {M})"
+    requireThat s!"(< 0 w0 w1 {M})"
+    let _ ← bindInt "prod" (coinProduct "w1")
+    -- The cutoff w0/M is exactly representable. Only a product below it
+    -- can flip the strict comparison. For 2^i < w0 ≤ 2^(i+1), half the
+    -- spacing immediately below w0*M is 2^i, including powers of two.
+    emit s!"(define-fun delta () Int (- (* {M} w0) prod))"
+    requireThat "(> delta 0)"
+    for j in [:24] do
+      let h := 2^(23-j)
+      let tie := s!"(and (= delta {h}) (= 0 (mod (* {M} w0) {4*h})))"
+      different := different.push s!"(and (> w0 {h}) (<= w0 {2*h}) (or (< delta {h}) {tie}))"
   requireThat ("(or " ++ String.intercalate "\n " different.toList ++ ")")
   emit "(check-sat)"
 

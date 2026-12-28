@@ -59,6 +59,13 @@ def reduce (c : Domain) (xs : Array String) : Program String := do
 
 def names (size : Nat) := "k" :: ((List.range size).map fun i => s!"w{i}")
 
+/-- Multiply a symbolic integer by the 24-bit coin numerator. The bits
+    select constant multiples, so the solver still sees linear arithmetic. -/
+def coinProduct (value : String) : String :=
+  let terms := (List.range 24).map fun i =>
+    s!"(ite (= (mod (div k {2^i}) 2) 1) (* {2^i} {value}) 0)"
+  "(+ " ++ String.intercalate " " terms ++ ")"
+
 inductive Goal where
   | displacement
   | exactControl

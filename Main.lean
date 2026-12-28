@@ -1,6 +1,9 @@
 import Encode
 import Observe
 import Selection
+import Schedule
+import GridCover
+import Contract
 import Lean.Data.Json
 
 open SamplingSearch Model
@@ -8,10 +11,13 @@ open SamplingSearch Model
 def usage : String :=
   "samplecheck solve|control SIZE TILE BITS BUDGET OUT [TIMEOUT_MS [SEED]]\n" ++
   "samplecheck support SIZE TILE BITS OUT\n" ++
+  "samplecheck simulate PLAN.json ROWS.jsonl | synthesize PLAN.json OUT [TIMEOUT_MS [SEED]]\n" ++
+  "samplecheck cover PLAN.json WEIGHTS.json OUT\n" ++
+  "samplecheck grade RECORDS.jsonl | attest ONE.json OUT | reprove MODEL_DIR OUT\n" ++
   "samplecheck replay TILE BITS BUDGET K W0 W1 ...\n" ++
   "samplecheck check INPUT.tsv OBSERVED.tsv BUDGET\n" ++
   "samplecheck topk SIZE K OUT | topp SIZE OUT | minp SIZE M_NUM OUT\n" ++
-  "samplecheck gumbel RATIO FLOOR_DEN OUT\n" ++
+  "samplecheck gumbel RATIO FLOOR_DEN OUT | reject OUT\n" ++
   "BITS is the denominator exponent (24..40). BUDGET is in 24-bit grid points."
 
 def number (s : String) : IO Nat := do
@@ -104,30 +110,38 @@ def runSearch (n : Nat) (dst query : String)
     IO.println s!"UNKNOWN {why}"
     return 3
 
-def sensitivity (p : Selection.Profile) (dst : String) : IO UInt32 := do
-  unless p.valid do throw (IO.userError "invalid size, cutoff, ratio or floor")
+def sensitivityWitness (p : Selection.Profile) (dir : System.FilePath)
+    (k : Nat) (xs : List Nat) : IO Unit := do
   let (family,params) := match p with
     | .topK n k => ("topK",[n,k])
     | .topP n => ("topP",[n])
     | .minP n m => ("minP",[n,m])
     | .gumbel r d => ("gumbel",[r,d])
-  runSearch p.nvars dst (Selection.Constraints.query p 20000 0) fun dir k xs => do
-    unless Selection.differs p k xs do throw (IO.userError "unconfirmed sensitivity candidate")
-    let (ref,alt) := Selection.masks p k xs
-    let proof := "import Selection\nopen Selection\nset_option maxRecDepth 100000\n" ++
-      "set_option maxHeartbeats 8000000\n\n" ++
-      s!"def profile : Profile := .{family} " ++ String.intercalate " " (params.map toString) ++ "\n" ++
-      s!"def values : List Nat := {xs}\n" ++
-      s!"theorem sensitivity : differs profile {k} values = true ∧\n" ++
-      s!"    masks profile {k} values = ({ref}, {alt}) := by decide +kernel\n" ++
-      "#print axioms sensitivity\n"
-    certify dir proof
-    let json := Lean.Json.compress <| Lean.Json.mkObj [
-      ("status", .str "CERTIFIED_SENSITIVITY"), ("family", .str family),
-      ("params", Lean.toJson params), ("k", Lean.toJson k), ("values", Lean.toJson xs),
-      ("reference", Lean.toJson ref), ("variant", Lean.toJson alt)]
-    IO.FS.writeFile (dir / "result.json") (json ++ "\n")
-    IO.println json
+    | .reject => ("reject",[])
+  unless Selection.differs p k xs do throw (IO.userError "unconfirmed sensitivity candidate")
+  let (ref,alt) := Selection.masks p k xs
+  let proof := "import Selection\nopen Selection\nset_option maxRecDepth 100000\n" ++
+    "set_option maxHeartbeats 8000000\n\n" ++
+    s!"def profile : Profile := .{family}" ++ String.join (params.map fun n => s!" {n}") ++ "\n" ++
+    s!"def values : List Nat := {xs}\n" ++
+    s!"theorem sensitivity : differs profile {k} values = true ∧\n" ++
+    s!"    masks profile {k} values = ({ref}, {alt}) := by decide +kernel\n" ++
+    "#print axioms sensitivity\n"
+  certify dir proof
+  let json := Lean.Json.compress <| Lean.Json.mkObj [
+    ("status", .str "CERTIFIED_SENSITIVITY"), ("family", .str family),
+    ("params", Lean.toJson params), ("k", Lean.toJson k), ("values", Lean.toJson xs),
+    ("reference", Lean.toJson ref), ("variant", Lean.toJson alt)]
+  IO.FS.writeFile (dir / "result.json") (json ++ "\n")
+  IO.println json
+
+def sensitivity (p : Selection.Profile) (dst : String) (rest : List String) : IO UInt32 := do
+  unless p.valid && rest.length ≤ 2 do throw (IO.userError "invalid profile or arguments")
+  let ms ← number (rest[0]?.getD "20000")
+  let seed ← number (rest[1]?.getD "0")
+  unless ms > 0 && ms ≤ 4294967295 && seed ≤ 4294967295 do
+    throw (IO.userError "expected positive UInt32 timeout and UInt32 seed")
+  runSearch p.nvars dst (Selection.Constraints.query p ms seed) (sensitivityWitness p)
 
 def saveInput (dir : System.FilePath) (c : Domain) (xs : List Nat) (k : Nat) : IO Unit := do
   let raw := String.intercalate "," (((scaled c xs).toList).map fun n => s!"1:{n}")
@@ -183,13 +197,162 @@ def inspectRow (c : Domain) (xs : List Nat) (k : Nat) (dst : Option System.FileP
   if let some dir := dst then IO.FS.writeFile (dir / "result.json") (summary ++ "\n")
   IO.println summary
 
+def decodeRecord {α : Type} [Lean.FromJson α] [Lean.ToJson α] (s : String) : IO α := do
+  let j ← IO.ofExcept (Lean.Json.parse s)
+  let v : α ← IO.ofExcept (Lean.fromJson? j)
+  unless Lean.toJson v == j do throw (IO.userError "unexpected field or value")
+  return v
+
+def readPlan (file : String) : IO Schedule.Plan := do
+  let p : Schedule.Plan ← decodeRecord (← IO.FS.readFile file)
+  unless p.valid do throw (IO.userError "bad geometry, format, order, target or fallback")
+  return p
+
+def simulatePlan (p : Schedule.Plan) (file : String) : IO UInt32 := do
+  let rows ← IO.FS.lines file
+  if rows.isEmpty then throw (IO.userError "no input rows")
+  for line in rows do
+    let r : Schedule.Row ← decodeRecord line
+    unless Schedule.legal p r do throw (IO.userError "row outside the declared domain")
+    IO.println (Lean.toJson (Schedule.simulate p r)).compress
+  return 0
+
+def planDeclaration (p : Schedule.Plan) : String :=
+  let fields := [p.input,p.cast,p.reduce,p.scan,p.reduction,p.prefix,p.target,p.fallback]
+  let typed := String.intercalate ", " (fields.map reprStr)
+  s!"def plan : Schedule.Plan := ⟨{p.size},{p.tile},{p.bits},{typed},{p.budget}⟩\n"
+
+def scheduleWitness (p : Schedule.Plan) (dir : System.FilePath)
+    (k : Nat) (xs : List Nat) : IO Unit := do
+  let r : Schedule.Row := ⟨xs,k⟩
+  unless Schedule.legal p r do throw (IO.userError "invalid schedule model")
+  let t := Schedule.simulate p r
+  unless Schedule.violation p r t.observed t.reference t.gap do
+    throw (IO.userError "schedule candidate failed independent replay")
+  let proof := "import Schedule\nset_option maxRecDepth 100000\nset_option maxHeartbeats 12000000\n" ++
+    planDeclaration p ++
+    s!"def row : Schedule.Row := ⟨{xs}, {k}⟩\n" ++
+    s!"theorem checked : Schedule.violation plan row {t.observed} {t.reference} {t.gap} = true := by\n" ++
+    "  decide +kernel\n#print axioms checked\n"
+  certify dir proof
+  saveInput dir (Schedule.planDomain p) xs k
+  IO.FS.writeFile (dir / "plan.json") ((Lean.toJson p).compress ++ "\n")
+  let json := Lean.Json.compress <| Lean.Json.mkObj [
+    ("status", .str "CERTIFIED"), ("verdict", .str t.status),
+    ("weights", Lean.toJson xs), ("k", Lean.toJson k), ("bits", Lean.toJson p.bits),
+    ("size", Lean.toJson p.size), ("tile", Lean.toJson p.tile),
+    ("observed", Lean.toJson t.observed), ("reference", Lean.toJson t.reference),
+    ("fallback", Lean.toJson t.fallback), ("gap", Lean.toJson t.gap)]
+  IO.FS.writeFile (dir / "result.json") (json ++ "\n")
+  IO.println json
+
+def coverPlan (p : Schedule.Plan) (weights : String) (dir : System.FilePath) : IO UInt32 := do
+  let xs : List Nat ← decodeRecord (← IO.FS.readFile weights)
+  unless Schedule.legal p ⟨xs,1⟩ do throw (IO.userError "illegal input weights")
+  if ← dir.pathExists then throw (IO.userError "choose a new output directory")
+  IO.FS.createDirAll dir
+  let (total,tree) := Schedule.decisions p xs
+  if let some k := Schedule.badPoint (Schedule.planDomain p) xs (Schedule.drawTarget p total) tree 1 M then
+    scheduleWitness p dir k xs
+    return 2
+  let proof := "import GridCover\nset_option maxRecDepth 100000\nset_option maxHeartbeats 32000000\n" ++
+    planDeclaration p ++ s!"def weights : List Nat := {xs}\n" ++
+    "theorem covered : Schedule.certified plan weights = true := by decide +kernel\n" ++
+    "theorem all_coins : ∀ k, 0 < k → k < Model.M →\n" ++
+    "    let i := (Schedule.simulate plan ⟨weights,k⟩).observed\n" ++
+    "    0 < weights[i]?.getD 0 ∧ SamplingSearch.gap (Schedule.planDomain plan) weights k i ≤ plan.budget :=\n" ++
+    "  Schedule.all_coins plan weights covered\n#print axioms all_coins\n"
+  certify dir proof
+  let json := Lean.Json.compress <| Lean.Json.mkObj [
+    ("status", .str "ALL_COINS"), ("coins", Lean.toJson (M-1)), ("weights", Lean.toJson xs)]
+  IO.FS.writeFile (dir / "plan.json") ((Lean.toJson p).compress ++ "\n")
+  IO.FS.writeFile (dir / "result.json") (json ++ "\n")
+  IO.println json
+  return 0
+
+def synthesizePlan (p : Schedule.Plan) (dst : String) (ms seed : Nat) : IO UInt32 := do
+  unless ms > 0 && ms ≤ 4294967295 && seed ≤ 4294967295 do
+    throw (IO.userError "expected positive UInt32 timeout and UInt32 seed")
+  let query := Schedule.Compiler.query p ms seed
+  runSearch p.size dst query (scheduleWitness p)
+
+/-- Recreate the model certificate from plain numeric values. Never evaluate
+    source code supplied in an observation bundle. -/
+def reprove (src dst : System.FilePath) : IO UInt32 := do
+  let data ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile (src / "result.json")))
+  let k : Nat ← IO.ofExcept (data.getObjValAs? Nat "k")
+  let status ← IO.ofExcept (data.getObjValAs? String "status")
+  if ← dst.pathExists then throw (IO.userError "choose a new output directory")
+  IO.FS.createDirAll dst
+  if status == "CERTIFIED" then
+    let plan ← readPlan (src / "plan.json").toString
+    scheduleWitness plan dst k (← IO.ofExcept (data.getObjValAs? (List Nat) "weights"))
+  else if status == "CERTIFIED_SENSITIVITY" then
+    let family ← IO.ofExcept (data.getObjValAs? String "family")
+    let pars ← IO.ofExcept (data.getObjValAs? (List Nat) "params")
+    let p : Selection.Profile ← match family,pars with
+      | "topK",[n,d] => pure (.topK n d)
+      | "topP",[n] => pure (.topP n)
+      | "minP",[n,m] => pure (.minP n m)
+      | "gumbel",[r,d] => pure (.gumbel r d)
+      | "reject",[] => pure .reject
+      | _,_ => throw (IO.userError "invalid selection profile")
+    sensitivityWitness p dst k (← IO.ofExcept (data.getObjValAs? (List Nat) "values"))
+  else throw (IO.userError "expected certified model")
+  let regenerated ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile (dst / "result.json")))
+  unless data == regenerated do throw (IO.userError "model outcome mismatch")
+  return 0
+
+def readMeasurement (s : String) : IO Contract.Record := do
+  let r : Contract.Record ← decodeRecord s
+  unless Contract.valid r do throw (IO.userError "measurement outside the input domain")
+  return r
+
+def gradeMeasurements (path : String) : IO UInt32 := do
+  let file ← IO.FS.Handle.mk path .read
+  let mut count := 0
+  let mut bad := false
+  let mut uncertain := false
+  repeat
+    let line ← file.getLine
+    if line.isEmpty then break
+    let verdict := Contract.grade (← readMeasurement line)
+    bad := bad || Contract.failed verdict
+    uncertain := uncertain || verdict.status == "UNRESOLVED"
+    count := count+1
+    IO.println (Lean.toJson verdict).compress
+  if count == 0 then throw (IO.userError "no observations")
+  return if bad then 2 else if uncertain then 3 else 0
+
+def attest (path dst : String) : IO UInt32 := do
+  let r ← readMeasurement (← IO.FS.readFile path)
+  let g := Contract.grade r
+  unless Contract.failed g do throw (IO.userError "no deterministic violation to certify")
+  let dir := System.FilePath.mk dst
+  if ← dir.pathExists then throw (IO.userError "choose a new output directory")
+  IO.FS.createDirAll dir
+  certify dir (Contract.proof r g)
+  IO.FS.writeFile (dir / "observation.json") ((Lean.toJson r).compress ++ "\n")
+  IO.FS.writeFile (dir / "result.json") ((Lean.toJson g).compress ++ "\n")
+  IO.println (Lean.toJson g).compress
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--help"] => IO.println usage; return 0
-  | ["topk", n, k, out] => sensitivity (.topK (← number n) (← number k)) out
-  | ["topp", n, out] => sensitivity (.topP (← number n)) out
-  | ["minp", n, m, out] => sensitivity (.minP (← number n) (← number m)) out
-  | ["gumbel", ratio, floorDen, out] => sensitivity (.gumbel (← number ratio) (← number floorDen)) out
+  | ["grade", path] => gradeMeasurements path
+  | ["attest", path, dst] => attest path dst
+  | ["reprove", src, dst] => reprove src dst
+  | ["simulate", plan, rows] => simulatePlan (← readPlan plan) rows
+  | ["cover", plan, weights, dst] => coverPlan (← readPlan plan) weights dst
+  | "synthesize" :: plan :: out :: rest =>
+    unless rest.length ≤ 2 do throw (IO.userError usage)
+    synthesizePlan (← readPlan plan) out (← number (rest[0]?.getD "20000")) (← number (rest[1]?.getD "0"))
+  | "topk" :: n :: k :: out :: rest => sensitivity (.topK (← number n) (← number k)) out rest
+  | "topp" :: n :: out :: rest => sensitivity (.topP (← number n)) out rest
+  | "minp" :: n :: m :: out :: rest => sensitivity (.minP (← number n) (← number m)) out rest
+  | "gumbel" :: ratio :: floorDen :: out :: rest => sensitivity (.gumbel (← number ratio) (← number floorDen)) out rest
+  | "reject" :: out :: rest => sensitivity .reject out rest
   | ["check", inputs, obs, budget] => Observation.check inputs obs (← number budget)
   | ["support", size, tile, bits, dst] =>
     searchSupport (← domain (← number size) (← number tile) (← number bits) 0) dst
