@@ -7,6 +7,7 @@ open SamplingSearch Model
 
 def usage : String :=
   "samplecheck solve|control SIZE TILE BITS BUDGET OUT [TIMEOUT_MS [SEED]]\n" ++
+  "samplecheck support SIZE TILE BITS OUT\n" ++
   "samplecheck replay TILE BITS BUDGET K W0 W1 ...\n" ++
   "samplecheck check INPUT.tsv OBSERVED.tsv BUDGET\n" ++
   "samplecheck topk SIZE K OUT | topp SIZE OUT | minp SIZE M_NUM OUT\n" ++
@@ -128,6 +129,38 @@ def sensitivity (p : Selection.Profile) (dst : String) : IO UInt32 := do
     IO.FS.writeFile (dir / "result.json") (json ++ "\n")
     IO.println json
 
+def saveInput (dir : System.FilePath) (c : Domain) (xs : List Nat) (k : Nat) : IO Unit := do
+  let raw := String.intercalate "," (((scaled c xs).toList).map fun n => s!"1:{n}")
+  IO.FS.writeFile (dir / "input.tsv") s!"smt\tprob\t{c.size}\t{raw}\t{k}\n"
+
+def searchSupport (c : Domain) (dst : String) : IO UInt32 := do
+  runSearch c.size dst (SMT.supportQuery c) fun dir k xs => do
+    unless unsupported c xs k do throw (IO.userError "unconfirmed support violation")
+    let some ref := (List.range c.size).find? (fun j => owns c xs k j)
+      | throw (IO.userError "missing reference interval")
+    let out := rowEndChoice c xs k
+    let last := (trace (row c xs) k).id
+    let proof := "import Check\nopen SamplingSearch\nset_option maxRecDepth 100000\n" ++
+      "set_option maxHeartbeats 8000000\n\n" ++
+      s!"def cfg : Domain := ⟨{c.size}, {c.tile}, {c.extra}, 0⟩\n" ++
+      s!"def weights : List Nat := {xs}\n\n" ++
+      s!"theorem violation : unsupported cfg weights {k} = true ∧\n" ++
+      s!"    rowEndChoice cfg weights {k} = {out} ∧ owns cfg weights {k} {ref} = true ∧\n" ++
+      s!"    (Model.trace (row cfg weights) {k}).fallback = true ∧\n" ++
+      s!"    (Model.trace (row cfg weights) {k}).id = {last} ∧\n" ++
+      s!"    0 < weights[{last}]?.getD 0 := by decide +kernel\n\n" ++
+      s!"theorem excluded : ∀ u, owns cfg weights u {out} = false :=\n" ++
+      "  empty_interval _ _ _ (by decide +kernel)\n#print axioms violation\n#print axioms excluded\n"
+    certify dir proof
+    saveInput dir c xs k
+    let result := Lean.Json.compress <| Lean.Json.mkObj [
+      ("status", .str "CERTIFIED_NO_SUPPORT"), ("size", Lean.toJson c.size),
+      ("tile", Lean.toJson c.tile), ("bits", Lean.toJson (24+c.extra)),
+      ("weights", Lean.toJson xs), ("k", Lean.toJson k), ("observed", Lean.toJson out),
+      ("reference", Lean.toJson ref), ("last_positive", Lean.toJson last)]
+    IO.FS.writeFile (dir / "result.json") (result ++ "\n")
+    IO.println result
+
 def inspectRow (c : Domain) (xs : List Nat) (k : Nat) (dst : Option System.FilePath) : IO Unit := do
   unless legal c xs k do throw (IO.userError "invalid coin, weights, geometry or FP32 total")
   let t := trace (row c xs) k
@@ -138,8 +171,7 @@ def inspectRow (c : Domain) (xs : List Nat) (k : Nat) (dst : Option System.FileP
     unless claim c xs k t.id ref d do
       throw (IO.userError "solver candidate rejected by independent replay")
     certify dir (proofText c xs k t.id ref d t)
-    let raw := String.intercalate "," (((scaled c xs).toList).map fun n => s!"1:{n}")
-    IO.FS.writeFile (dir / "input.tsv") s!"smt\tprob\t{c.size}\t{raw}\t{k}\n"
+    saveInput dir c xs k
   let summary := Lean.Json.compress <| Lean.Json.mkObj [
     ("status", .str (if dst.isSome then "CERTIFIED" else "REPLAY")),
     ("size", Lean.toJson c.size), ("tile", Lean.toJson c.tile), ("bits", Lean.toJson (24+c.extra)),
@@ -159,6 +191,8 @@ def main (args : List String) : IO UInt32 := do
   | ["minp", n, m, out] => sensitivity (.minP (← number n) (← number m)) out
   | ["gumbel", ratio, floorDen, out] => sensitivity (.gumbel (← number ratio) (← number floorDen)) out
   | ["check", inputs, obs, budget] => Observation.check inputs obs (← number budget)
+  | ["support", size, tile, bits, dst] =>
+    searchSupport (← domain (← number size) (← number tile) (← number bits) 0) dst
   | "replay" :: tile :: bits :: e :: k :: ws =>
     let c ← domain ws.length (← number tile) (← number bits) (← number e)
     inspectRow c (← ws.mapM number) (← number k) none

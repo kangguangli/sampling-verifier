@@ -31,6 +31,17 @@ lake exe samplecheck replay 4 25 1 16777214 0 0 16759668 17525 16777215 2 21 1
 
 这个例子中，给定随机点对应的参考位置为 6，模型在块内逐项累加时丢失了正增量，最后回退到位置 7。其最小容差为 2 格。位置编号从 0 开始，格点度量沿概率轴计算。
 
+## 单独搜索零概率输出
+
+当块总量越过随机点，块内前缀却没有越过时，有些实现会保留初始输出。下面的模型把初始值设为词表末项。求解器搜索能让它返回零权重项的输入。此项检查独立于位移预算。
+
+```sh
+lake exe samplecheck support 8 8 25 out/support
+lake env lean out/support/Witness.lean
+```
+
+[归档证书](examples/row-end/Witness.lean)中，末项 7 的概率为零。Lean 证明任何整数随机点都不属于该项的参考区间，指定随机点却会让模型返回 7。改为取当前块最后一个正权重项时，这个例子返回 6。真实设备的加法次序、比较规则和漏选处理仍要单独核对。
+
 ## Top-K、Top-P、Min-P 与 Gumbel-Max
 
 另有四种有界搜索，分别隔离比较前的 BF16 转换、FP32 前缀舍入、FP32 阈值乘法和随机数下限。样例改变了候选集合或赢家。具体参数、适用前提与外部回放接口见[边界实验](docs/selection.md)。
@@ -47,6 +58,7 @@ lake exe samplecheck gumbel 2 10000000 out/g
 ```text
 samplecheck solve   SIZE TILE BITS BUDGET OUT [TIMEOUT_MS [SEED]]
 samplecheck control SIZE TILE BITS BUDGET OUT [TIMEOUT_MS [SEED]]
+samplecheck support SIZE TILE BITS OUT
 samplecheck replay  TILE BITS BUDGET K W0 W1 ...
 samplecheck check   INPUT.tsv OBSERVED.tsv BUDGET
 ```

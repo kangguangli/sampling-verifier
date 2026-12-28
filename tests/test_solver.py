@@ -120,6 +120,30 @@ class SearchTest(unittest.TestCase):
                 self.assertIn("UNSAT", call(mode, 8, 4, bits, 0, out, 10000))
                 self.assertFalse((out / "Witness.lean").exists())
 
+    @unittest.skipUnless(shutil.which("z3"), "solver binary required")
+    def test_support_is_independent_of_the_grid_budget(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "support"
+            case = json.loads(call("support", 8, 8, 25, out))
+            self.assertEqual(case["status"], "CERTIFIED_NO_SUPPORT")
+            weights = case["weights"]
+            coin = case["k"]
+            check = replay(weights, 8, 25, coin)
+            self.assertTrue(check["fallback"])
+            self.assertGreater(weights[check["observed"]], 0)
+            self.assertEqual(case["last_positive"], check["observed"])
+            self.assertEqual(case["reference"], check["reference"])
+            self.assertEqual(case["observed"], len(weights) - 1)
+            self.assertEqual(weights[case["observed"]], 0)
+            src = out / "input.tsv"
+            obs = out / "observed.tsv"
+            obs.write_text(f"{src.read_text().rstrip()}\t{case['observed']}\n")
+            status = json.loads(call("check", src, obs, GRID, code=2))
+            self.assertEqual(status["status"], "NO_SUPPORT")
+            self.assertEqual(status["reference"], check["reference"])
+            self.assertIn("UNSAT", call("support", 8, 8, 24, Path(d) / "control"))
+            call("support", 8, 3, 25, Path(d) / "bad", code=1)
+
     def test_external_observations(self):
         with tempfile.TemporaryDirectory() as d:
             src, obs = Path(d) / "input.tsv", Path(d) / "out.tsv"

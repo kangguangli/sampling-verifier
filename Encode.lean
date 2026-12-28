@@ -59,8 +59,13 @@ def reduce (c : Domain) (xs : Array String) : Program String := do
 
 def names (size : Nat) := "k" :: ((List.range size).map fun i => s!"w{i}")
 
-/-- A false violation on the exact reference is a negative control. -/
-def program (c : Domain) (exact : Bool) (seed timeout : Nat) : Program Unit := do
+inductive Goal where
+  | displacement
+  | exactControl
+  | rowEndSupport
+  deriving BEq
+
+def encode (c : Domain) (goal : Goal) (seed timeout : Nat) : Program Unit := do
   emit "(set-logic QF_LIA)"
   emit s!"(set-option :random-seed {seed})"
   emit s!"(set-option :timeout {timeout})"
@@ -94,24 +99,34 @@ def program (c : Domain) (exact : Bool) (seed timeout : Nat) : Program Unit := d
     let mut acc := "0"
     for i in [first:stop] do
       let next ← add c acc xs[i]!
-      let lo := sums[i]!
-      let hi := sums[i+1]!
-      let hit := if exact then s!"(and (<= {lo} {u}) (< {u} {hi}))" else
-        -- With nonnegative weights, hi = end means that all later weights
-        -- in the tile are zero. The last positive token owns a terminal gap.
-        s!"(and {active} (> {xs[i]!} 0) (<= {acc} {residual}) " ++
-        s!"(or (< {residual} {next}) (= {hi} {sums[stop]!})))"
-      -- Negate the half-open e-expanded ideal interval without any division.
-      let outside := s!"(or (> {lo} (+ {u} {slack})) (<= (+ {hi} {slack}) {u}))"
-      violations := violations.push s!"(and {hit} {outside})"
+      if goal != .rowEndSupport then
+        let lo := sums[i]!
+        let hi := sums[i+1]!
+        let hit := if goal == .exactControl then s!"(and (<= {lo} {u}) (< {u} {hi}))" else
+          -- With nonnegative weights, hi = end means that all later weights
+          -- in the tile are zero. The last positive token owns a terminal gap.
+          s!"(and {active} (> {xs[i]!} 0) (<= {acc} {residual}) " ++
+          s!"(or (< {residual} {next}) (= {hi} {sums[stop]!})))"
+        let outside := s!"(or (> {lo} (+ {u} {slack})) (<= (+ {hi} {slack}) {u}))"
+        violations := violations.push s!"(and {hit} {outside})"
       acc := next
+    if goal == .rowEndSupport then
+      -- The local prefix is nondecreasing. A normal first crossing has
+      -- positive weight. Only a miss can leave the row-end output unchanged.
+      violations := violations.push s!"(and {active} (<= {acc} {residual}) (= {xs.back!} 0))"
     base := threshold
   requireThat s!"(= {base} {c.den})"
   requireThat ("(or " ++ String.intercalate "\n  " violations.toList ++ ")")
   emit "(check-sat)"
 
+def program (c : Domain) (exact : Bool) (seed timeout : Nat) : Program Unit :=
+  encode c (if exact then .exactControl else .displacement) seed timeout
+
 def query (c : Domain) (exact : Bool) (seed timeout : Nat) : String :=
   String.intercalate "\n" ((program c exact seed timeout).run #[]).2.toList ++ "\n"
+
+def supportQuery (c : Domain) : String :=
+  String.intercalate "\n" ((encode c .rowEndSupport 0 20000).run #[]).2.toList ++ "\n"
 
 end SMT
 end SamplingSearch

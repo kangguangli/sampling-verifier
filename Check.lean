@@ -41,6 +41,23 @@ def cut (c : Domain) (xs : List Nat) (j : Nat) : Nat :=
 def owns (c : Domain) (xs : List Nat) (k i : Nat) : Bool :=
   i < xs.length && cut c xs i ≤ k && k < cut c xs (i+1)
 
+/-- A variant that leaves the output at the final physical index when a
+    selected block has no crossing. Ordinary draws use the same scan. -/
+def rowEndChoice (c : Domain) (xs : List Nat) (k : Nat) : Nat :=
+  let t := trace (row c xs) k
+  if t.fallback then xs.length - 1 else t.id
+
+def unsupported (c : Domain) (xs : List Nat) (k : Nat) : Bool :=
+  legal c xs k && xs[rowEndChoice c xs k]? == some 0
+
+theorem empty_interval (c : Domain) (xs : List Nat) (i : Nat)
+    (h : cut c xs i = cut c xs (i+1)) : ∀ k, owns c xs k i = false := by
+  intro k
+  apply Bool.eq_false_iff.mpr
+  intro yes
+  simp only [owns, h, Bool.and_eq_true, decide_eq_true_eq] at yes
+  exact (Nat.not_lt.mpr yes.1.2) yes.2
+
 def gap (c : Domain) (xs : List Nat) (k i : Nat) : Nat :=
   max (cut c xs i - k) (k+1 - cut c xs (i+1))
 
