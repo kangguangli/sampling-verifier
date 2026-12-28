@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 lake --wfail build
-lake env leanchecker -v Model Check Observe Encode Selection Schedule GridCover Contract ExpInterval StreamCheck ReusableCDF Limits Specialize Floor
+lake env leanchecker -v Model Check Observe Encode Selection Schedule GridCover Contract ExpInterval StreamCheck Events ReusableCDF Limits Specialize Floor
 for f in examples/*/Witness.lean; do
     lake env lean "$f"
 done
@@ -14,7 +14,7 @@ if [ "${1:-}" = "--theory" ]; then
     if [ -n "${LEAN_PACKAGES_JSON:-}" ]; then args+=("--packages=$LEAN_PACKAGES_JSON" "--no-cache"); fi
     lake "${args[@]}" --wfail build
     # Each checker imports Mathlib. Run them sequentially to limit peak memory.
-    for module in Sampling.CDF Sampling.Filters Sampling.Laws Sampling.GumbelRace Sampling.ExpBounds; do
+    for module in Sampling.CDF Sampling.Filters Sampling.Laws Sampling.GumbelRace Sampling.ExpBounds Sampling.Events; do
         lake "${args[@]}" env leanchecker -v "$module"
     done
 fi

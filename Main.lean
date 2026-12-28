@@ -5,6 +5,7 @@ import Schedule
 import GridCover
 import Contract
 import StreamCheck
+import Events
 import Lean.Data.Json
 
 open SamplingSearch Model
@@ -16,6 +17,7 @@ def usage : String :=
   "samplecheck cover PLAN.json WEIGHTS.json OUT\n" ++
   "samplecheck grade RECORDS.jsonl | attest ONE.json OUT | reprove MODEL_DIR OUT\n" ++
   "samplecheck streams COUNTS.jsonl [OUT]\n" ++
+  "samplecheck events HISTOGRAMS.jsonl | confirm TRIALS.jsonl OUT\n" ++
   "samplecheck replay TILE BITS BUDGET K W0 W1 ...\n" ++
   "samplecheck check INPUT.tsv OBSERVED.tsv [BUDGET]\n" ++
   "samplecheck topk SIZE K OUT | topp SIZE OUT | minp SIZE M_NUM OUT\n" ++
@@ -410,6 +412,29 @@ def main (args : List String) : IO UInt32 := do
   match args with
   | ["--help"] => IO.println usage; return 0
   | ["grade", path] => gradeMeasurements path
+  | ["events", path] => do
+    let lines ← IO.FS.lines path
+    if lines.isEmpty then throw (IO.userError "no discovery histograms")
+    for line in lines do
+      let h : Events.Histogram ← decodeRecord line
+      let some event := Events.select h | throw (IO.userError "invalid discovery histogram")
+      IO.println (Lean.toJson event).compress
+    return 0
+  | ["confirm", path, dir] => do
+    let dst := System.FilePath.mk dir
+    if ← dst.pathExists then throw (IO.userError "choose a new output directory")
+    let lines ← IO.FS.lines path
+    if lines.isEmpty then throw (IO.userError "no confirmation counts")
+    let mut proof := "import Events\n"
+    for line in lines, i in [:lines.size] do
+      let trial : Events.Trial ← decodeRecord line
+      let some flag := Events.alert trial | throw (IO.userError "invalid event counts")
+      IO.println (Lean.toJson flag).compress
+      let statement := s!"Events.alert {reprStr trial} = some {flag}"
+      proof := proof ++ s!"theorem event_{i} : {statement.replace "\n" " "} := by decide +kernel\n"
+    IO.FS.createDirAll dst
+    certify dst proof
+    return 0
   | "streams" :: path :: rest => do
     unless rest.length ≤ 1 do throw (IO.userError usage)
     let lines ← IO.FS.lines path

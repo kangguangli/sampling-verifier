@@ -13,3 +13,7 @@ name = "Sampling"
 [[lean_lib]]
 name = "ExpInterval"
 srcDir = ".."
+
+[[lean_lib]]
+name = "Events"
+srcDir = ".."

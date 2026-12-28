@@ -47,3 +47,6 @@ name = "GridCover"
 
 [[lean_lib]]
 name = "StreamCheck"
+
+[[lean_lib]]
+name = "Events"

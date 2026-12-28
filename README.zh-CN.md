@@ -11,6 +11,7 @@ Sampling Verifier 检查有限精度下的采样结果是否符合目标分布�
 | 精度转换或阈值舍入会不会改变结果？ | [探索 Top-K、Top-P、Min-P、Gumbel-Max 与拒绝采样](docs/selection.zh-CN.md) |
 | 怎样接入现有算子，开启或关闭求解器引导？ | [运行验证与接入适配器](docs/workflow.zh-CN.md) |
 | 每次都返回合法 token，频率或相邻位置的重复率仍可能异常吗？ | [用固定分布检查三个位置](docs/streams.zh-CN.md) |
+| 不预先指定检查哪个 token 或结果组合，能自动发现吗？ | [学习事件，冻结后用独立样本复核](docs/events.zh-CN.md) |
 | 如何解释和复现失败？ | [判定结果、误差预算和历史数据回放](docs/validation.zh-CN.md) |
 
 ## 从五个 token 开始

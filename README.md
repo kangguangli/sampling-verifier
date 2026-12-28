@@ -11,6 +11,7 @@ Sampling Verifier checks whether a token sampler respects its probability distri
 | Can a cast or a rounded threshold change the result? | [Explore Top-K, Top-P, Min-P, Gumbel-Max and rejection sampling](docs/selection.md) |
 | How do I test my kernel with or without solver hints? | [Run an audit and connect an adapter](docs/workflow.md) |
 | Can legal draws still have a biased frequency or repeat too often? | [Check a fixed distribution at three positions](docs/streams.md) |
+| Can I discover which outcomes to test without choosing an event first? | [Learn an event and freeze it before confirmation](docs/events.md) |
 | What does a failure mean, and can I reproduce it? | [Read verdicts, choose budgets and replay recorded data](docs/validation.md) |
 
 ## Start with five tokens
