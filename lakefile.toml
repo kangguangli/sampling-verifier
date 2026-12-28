@@ -1,0 +1,31 @@
+name = "samplingVerifier"
+version = "0.1.0"
+defaultTargets = ["samplecheck", "Check", "Limits", "Specialize", "Floor"]
+
+[[lean_lib]]
+name = "Model"
+
+[[lean_lib]]
+name = "Check"
+
+[[lean_lib]]
+name = "Encode"
+
+[[lean_exe]]
+name = "samplecheck"
+root = "Main"
+
+[[lean_lib]]
+name = "ReusableCDF"
+
+[[lean_lib]]
+name = "Limits"
+
+[[lean_lib]]
+name = "Specialize"
+
+[[lean_lib]]
+name = "Floor"
+
+[[lean_lib]]
+name = "Observe"
