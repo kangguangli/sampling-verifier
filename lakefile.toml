@@ -1,6 +1,6 @@
 name = "samplingVerifier"
 version = "0.1.0"
-defaultTargets = ["samplecheck", "Check", "Limits", "Specialize", "Floor"]
+defaultTargets = ["samplecheck", "Check", "Limits", "Specialize", "Floor", "AdaptiveCDF"]
 
 [[lean_lib]]
 name = "Model"
@@ -50,3 +50,6 @@ name = "StreamCheck"
 
 [[lean_lib]]
 name = "Events"
+
+[[lean_lib]]
+name = "AdaptiveCDF"

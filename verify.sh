@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 lake --wfail build
-lake env leanchecker -v Model Check Observe Encode Selection Schedule GridCover Contract ExpInterval StreamCheck Events ReusableCDF Limits Specialize Floor
+lake env leanchecker -v Model Check Observe Encode Selection Schedule GridCover Contract ExpInterval StreamCheck Events ReusableCDF Limits Specialize Floor AdaptiveCDF
 for f in examples/*/Witness.lean; do
     lake env lean "$f"
 done

@@ -89,3 +89,7 @@ The optional [Mathlib project](theory/) contains the real-valued sampling laws a
 (cd theory && lake exe cache get)
 ./verify.sh --theory
 ```
+
+### Adaptive CDF and RNG budgets
+
+See [adaptive arithmetic and random-bit bounds](docs/adaptive.md) for conditional Lean proofs, an exact-rational reference, and executable tests.

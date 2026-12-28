@@ -89,3 +89,9 @@ python3 -m tools.audit verify out/cpu
 (cd theory && lake exe cache get)
 ./verify.sh --theory
 ```
+
+### 自适应 CDF 与随机数误差
+
+[误差界与随机位预算](docs/adaptive.md)补充了残余阈值的区间证明、逐 token
+相对误差的充分条件，以及按需追加随机位的精确有理数参考实现。
+其中硬件归约误差界仍是调用方需要证明的前提，不代表已认证任一设备算子。
