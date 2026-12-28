@@ -41,7 +41,8 @@ def compare(test, data):
 
 class SearchTest(unittest.TestCase):
     def test_bundled_examples(self):
-        for path in sorted((ROOT / "examples").glob("*/result.json")):
+        for tsv in sorted((ROOT / "examples").glob("*/input.tsv")):
+            path = tsv.with_name("result.json")
             data = json.loads(path.read_text())
             compare(self, data)
             got = json.loads(

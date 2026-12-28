@@ -13,7 +13,8 @@ from tools.expand import expand
 
 class PhysicalTests(unittest.TestCase):
     def test_preserves_gap_when_zero_padding(self):
-        for file in sorted((ROOT / "examples").glob("*/result.json")):
+        for tsv in sorted((ROOT / "examples").glob("*/input.tsv")):
+            file = tsv.with_name("result.json")
             d = json.loads(file.read_text())
             for layout in ("left", "spread", "right"):
                 line = expand(d, 1024, layout, 16)

@@ -27,16 +27,18 @@ def bindInt (name value : String) : Program String := do
     Above each binade boundary 2^(23+j) in these units, the spacing is 2^j.
     Add half the spacing before integer division, except at a midpoint
     where the lower significand is even. -/
-def roundExpr (c : Domain) (x : String) : String := Id.run do
+def roundFor (precision maxLog : Nat) (x : String) : String := Id.run do
   let mut value := x
-  for j in [1:c.extra+2] do
+  for j in [1:maxLog+2-precision] do
     let d := 2^j
     let y := if j == 1 then
       s!"(ite (= (mod {x} 4) 1) (- {x} 1) (ite (= (mod {x} 4) 3) (+ {x} 1) {x}))"
     else
       s!"(* {d} (- (div (+ {x} {d/2}) {d}) (ite (= (mod {x} {2*d}) {d/2}) 1 0)))"
-    value := s!"(ite (< {x} {2^(23+j)}) {value} {y})"
+    value := s!"(ite (< {x} {2^(precision-1+j)}) {value} {y})"
   return value
+
+def roundExpr (c : Domain) (x : String) : String := roundFor 24 (24+c.extra) x
 
 def rounded (c : Domain) (x : String) : Program String := do
   let t ← bindInt s!"a{(← get).size}" x
@@ -55,7 +57,7 @@ def reduce (c : Domain) (xs : Array String) : Program String := do
     a := b
   return a[0]!
 
-def names (c : Domain) := "k" :: ((List.range c.size).map fun i => s!"w{i}")
+def names (size : Nat) := "k" :: ((List.range size).map fun i => s!"w{i}")
 
 /-- A false violation on the exact reference is a negative control. -/
 def program (c : Domain) (exact : Bool) (seed timeout : Nat) : Program Unit := do

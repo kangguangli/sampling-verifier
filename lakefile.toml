@@ -29,3 +29,6 @@ name = "Floor"
 
 [[lean_lib]]
 name = "Observe"
+
+[[lean_lib]]
+name = "Selection"
