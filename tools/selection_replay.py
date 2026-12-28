@@ -1,7 +1,8 @@
 """Replay sensitivity examples using PyTorch primitives or a custom sampler.
 
-A custom adapter has signature select(profile, values, parameter) -> bool[N].
-Inputs are on the chosen device, outputs are membership or winner masks.
+A custom select(profile, values, parameter) returns a Boolean tensor with
+the same shape and device as values. For rejection, values contains [p, q],
+parameter is the acceptance draw and the mask is [accept, reject].
 """
 
 import argparse
@@ -44,7 +45,7 @@ def torch_select(profile, x, param):
         keep[order[:param]] = True
         return keep
     if profile == "topP":
-        # Each call is a separate binary32 addition, not a parallel scan.
+        # Round each addition to binary32 to reproduce the sequential model.
         acc = x.new_zeros(())
         keep = []
         for w in x:

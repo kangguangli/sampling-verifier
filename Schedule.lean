@@ -49,9 +49,9 @@ def legal (p : Plan) (r : Row) : Bool :=
   p.valid && r.weights.length == p.size && r.weights.sum == 2^p.bits &&
   0 < r.k && r.k < M && r.weights.all (fun x => quant p.bits p.input x == x)
 
-/-- Prefix j of a tree is the sum of the first j+1 elements with adjacent
-    pairs combined first, carrying the odd tail unchanged. Padding by a
-    partial tile changes neither the geometry nor the set of live lanes. -/
+/-- For a tree, prefix j reduces the first j+1 elements by adjacent pairs,
+    carrying any unpaired tail to the next level. The final tile uses only
+    the remaining elements, with no synthetic lanes. -/
 def prefixes {m : Type → Type} [Monad m] {α : Type} [Inhabited α]
     (order : String) (add : α → α → m α) (xs : Array α) : m (Array α) := do
   let mut a := xs

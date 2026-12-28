@@ -1,60 +1,114 @@
-# 有界搜索的数学语义
+# Find counterexamples in a two-level inverse CDF
 
-## 输入
+[Sampling Verifier](../README.md) · English · [简体中文](model.zh-CN.md)
 
-给定词表长度 \(V\)、块宽 \(T\)、定点分母位数 \(B\) 和非负整数预算 \(e\)。令 \(M=2^{24}\)，\(D=2^B\)，\(Q=D/M\)。求解器选择所有非负整数权重 \(w_i\) 及一个整数 \(k\)。约束要求
+Use `solve` when the sampler computes the residual inside a winning tile by subtracting the mass of earlier tiles. Use a [schedule](schedule.md) for a sampler that adds the earlier mass to each local prefix. Rounding can make these two algorithms choose different tokens.
 
-\[
-\sum_i w_i=D,\quad \operatorname{RN}_{32}(w_i/D)=w_i/D,\quad 1\le k<M .
-\]
+## Run a bounded search
 
-每个概率都是精确可表示的 binary32 数；随机点是 \(u=k/M\)。这里的 \(B\) 定义可选的二进制有理数网格，浮点有效精度始终为 24 位。要求按下文算法计算的块总量也恰好为 1，以隔离总量偏移。输入范围在 0 或正常数内。没有对权重排序、分布形状、抽样位置或是否碰到兜底作约束。
+From the repository root, install Lean and Lake and make `z3` available on `PATH`. Give each search a new output directory.
 
-## 双层抽样
+```sh
+lake build
+lake exe samplecheck solve 8 4 25 1 out/demo
+```
 
-1. 每个块内按相邻对做平衡树加法，每次加法均舍入。
-2. 块间从左至右按 binary32 累加。取累积量严格大于 \(u\) 的首块。初始前缀为 0。
-3. 该块左边界为 \(a\)，用 binary32 的 \(u-a\) 作局部目标。
-4. 从块首逐项累加，返回第一个使前缀严格大于局部目标的 token。扫完仍未命中则选择最后一个正权重 token。
+This asks for eight weights in tiles of four, with denominator 2²⁵ and a budget of one grid step. **The solver chooses every weight and the draw.** It receives no preferred peak, token, failure location or distribution family.
 
-总量约束意味着最后一个非空块覆盖剩余目标。对非负数，前缀不会倒退。因此进块前无需逐项否定更早的命中。块内选择条件用前一前缀小于等于目标与当前前缀严格大于目标表达。末尾的空权重可由精确前缀等于块末精确前缀识别。
+| Status in `result.json` | What it establishes |
+|---|---|
+| `CERTIFIED` | Lean checked a concrete model violation, including the reference and observed indices, gap and path flags. |
+| `CERTIFIED_NO_SUPPORT` | Lean checked that the row-end fallback returned an index with exactly zero weight. |
+| `UNSAT` | Z3 reported that the encoded domain has no solution. A proof that the encoding covers every behavior would be needed to extend this claim to the model. |
+| `UNKNOWN` | The search did not reach a decision, for example because it timed out. |
 
-## 编码和独立重算
+Inspect `query.smt2` to see the actual query. A certified search also saves `Witness.lean`, `proof.log` and `input.tsv`. Recheck the certificate with `lake env lean out/demo/Witness.lean`. Results may vary across Z3 versions and seeds. For a reproducible example without a solver, replay the archived row below.
 
-[Encode.lean](../Encode.lean) 写出 QF_LIA。加减、比较、带常数分母的整除与取余、条件表达式足以编码这个域。每个中间值以 \(1/D\) 为单位。间距为 \(d=2^j\) 时，先计算 \(\lfloor (x+d/2)/d\rfloor\)，在 \(x\bmod 2d=d/2\) 时减一，然后乘回 \(d\)。这给出最近偶数舍入。小于 \(2^{24}\) 的整数可以精确表示。尺度在 \([2^{23+j},2^{24+j})\) 内使用间距 \(2^j\)。
+```sh
+lake env lean examples/fallback/Witness.lean
+lake exe samplecheck replay 4 25 1 16777214 0 0 16759668 17525 16777215 2 21 1
+```
 
-[Model.lean](../Model.lean) 独立使用 \(2^{-80}\) 为单位，通过商、余数和商的奇偶重算。它不调用 SMT，也不复用 SMT 的选词表达式。Python 测试另以逐次 binary32 打包与精确前缀交叉检查。
+| Archived example | Size / tile | Reference → model | Minimum budget | What happened |
+|---|---|---|---|---|
+| [Lost increment](../examples/fallback/Witness.lean) | 8 / 4 | 6 → 7 | 2 | A positive increment rounded away. The scan fell back to the last positive item. |
+| [Zero residual](../examples/zero-residual/Witness.lean) | 16 / 2 | 13 → 12 | 2 | The preceding tile prefix left a zero local target. |
+| [Three steps](../examples/three-steps/Witness.lean) | 16 / 2 | 11 → 10 | 3 | The result exceeded a two-step budget. |
 
-取一个合法前缀 \(a\) 和新增加的非负质量 \(v\)。舍入后的位置至多为 \(a+2v\)，因为可表示的 \(a\) 本身就是距离精确答案 \(v\) 的候选。局部前缀因此至多为 2。树中各节点和块间前缀均不大于合法的最终总量。SMT 的中间值上限为 \(2D\)。这些编码理由仍需要完整的形式化对应证明，不能将无解报告扩大到其他数值语义。
+All indices start at zero. Path flags help explain a result. The support and displacement checks determine whether it fails.
 
-## 验收
+## Commands and domain
 
-令 \(C_i=\sum_{j<i} w_j/D\)，\(c_i=\lceil M C_i\rceil\)。精确逆 CDF 将 \([c_i,c_{i+1})\) 中的所有整数分配给 \(i\)。给定实际返回的 \(i\)，最小整数位移为
+```text
+samplecheck solve   SIZE TILE BITS BUDGET OUT [TIMEOUT_MS [SEED]]
+samplecheck control SIZE TILE BITS BUDGET OUT [TIMEOUT_MS [SEED]]
+samplecheck support SIZE TILE BITS OUT
+samplecheck replay  TILE BITS BUDGET K W0 W1 ...
+```
 
-\[
+- `SIZE` is the logical vocabulary size. `TILE` must be a power of two dividing `SIZE`. Start with 4, 8 or 16 variables. You can [expand a small witness](validation.md) for a larger device vocabulary.
+- `BITS` is the denominator exponent B, from 24 to 40. Binary32 still has 24 significant bits.
+- `BUDGET` is a nonnegative integer count of steps on the probability axis. `K` is the draw numerator. The remaining arguments to `replay` are weight numerators.
+- `control` keeps the input constraints and substitutes the exact reference for the modeled selection. This negative control should return `UNSAT`. Both `solve` and `control` default to a 10,000 ms Z3 timeout and seed 0.
+
+Let $M=2^{24}$, $D=2^B$ and $Q=D/M$. The solver chooses nonnegative integer weights and a draw $u=k/M$ satisfying
+
+$$
+\sum_i w_i=D,\qquad \operatorname{RN}_{32}(w_i/D)=w_i/D,\qquad 1\le k<M.
+$$
+
+Each weight is zero or a normal binary32 value. The sum computed by the tiled model must also equal one. This isolates errors in selection from errors in the total.
+
+## How the sampler chooses a token
+
+1. Reduce adjacent pairs within each tile, rounding every addition to binary32.
+2. Accumulate tile masses from left to right, starting at zero. Choose the first tile whose cumulative mass strictly exceeds $u$.
+3. Let $a$ be the accumulated mass before that tile. Round $u-a$ to binary32 to obtain the local target.
+4. Scan the tile from left to right. Return the first token whose prefix strictly exceeds the local target. If no prefix crosses, use the last positive weight in the tile.
+
+Nonnegative increments make a sequential prefix nondecreasing. The previous and current prefix therefore suffice to identify a crossing. A trailing run of zeros starts once the exact prefix equals the tile's exact total, measured from the same origin.
+
+## How much error does an observation require?
+
+Define $C_i=\sum_{j<i}w_j/D$ and $c_i=\lceil M C_i\rceil$. Token $i$ owns the half-open grid interval $[c_i,c_{i+1})$. The minimum integer budget for a draw $k$ and observed token $i$ is
+
+$$
 d(k,i)=\max(0,c_i-k,k+1-c_{i+1}).
-\]
+$$
 
-按 [gap_iff](../Check.lean)，\(d>e\) 恰好等价于
+The [gap equivalence theorem](../Check.lean) shows that $d(k,i)>e$ precisely when
 
-\[
-\sum_{j<i} w_j>(k+e)Q
+$$
+\sum_{j<i}w_j>(k+e)Q
 \quad\lor\quad
 \sum_{j\le i}w_j+eQ\le kQ.
-\]
+$$
 
-右端的等号非常重要。SMT 对所有候选位置的合法命中与超限条件取析取。求解器只负责返回权重和随机点。Lean 重新求参考位置、模型返回值和位移，生成可由内核直接规约的具体命题，并由 [witness](../Check.lean) 导出存在性结论。另一个命题核验该行的路径特征。
+The equality in the second condition follows from the strict crossing rule. The solver encodes a disjunction over all candidate indices. Lean recomputes the reference, output and displacement and proves the existence of the counterexample.
 
-## 零概率输出
+### Search for impossible outputs
 
-`support` 使用相同的归约、选块和扫描规则。只有在没有候选越过局部目标时，才把返回值改成词表最后一个下标。正常越过的项必有正权重，因此零概率输出等价于选中块的最终局部前缀仍小于等于局部目标，而且词表末项的权重为零。这两个条件从指定的回退行为推得，权重、块号和随机点都交由求解器选择。求解限时为 20 秒。
+```sh
+lake exe samplecheck support 8 8 25 out/support
+```
 
-`CERTIFIED_NO_SUPPORT` 需要执行模型复核权重、参考下标、实际选择和回退分支，并由 Lean 验证该输出的参考区间为空。仅由网格区间为空无法断定概率为零，正的微小概率也可能不覆盖任何网格点。因此证书还要求实际下标处的权重精确等于零。切换到最后一个正权重项只能保证这条反例上的支持集正确，位移预算仍需另查。
+This variant models an implementation that leaves the output at the final vocabulary index if the local scan misses. A normal crossing requires positive weight. A zero-weight output therefore requires both a miss and zero weight at the final index. The solver derives the input and draw under these constraints, with a 20-second timeout.
 
-## 证明边界
+In the [archived case](../examples/row-end/Witness.lean), the variant returns 7 and the last-positive policy returns 6. Lean checks the actual zero weight as well as the empty reference interval. A small positive weight can own no discrete draws, so an empty interval alone cannot establish a support violation.
 
-- [ReusableCDF.lean](../ReusableCDF.lean) 给出了单调且合法时的边界检查等价式，以及不要求单调的全格点误差向概率质量的转换。
-- [Limits.lean](../Limits.lean) 给出带前提的单词和总变差上界。[Specialize.lean](../Specialize.lean) 在最终边界只舍入一次的参考算法上证明了所需前提。
-- [Floor.lean](../Floor.lean) 展示单个 24 位等概率随机数存在的量化下界。它不适用于所有随机算法。
-- [theory](../theory/) 中的规格按实数语义陈述。Top-P 保留跨阈值项。并列按原始下标升序。温度严格为正，贪心另行定义。Min-P 以候选中的最大概率为基准。拒绝采样的恢复定理假设标准接受概率及独立的残差抽样。
-- 核验某个反例无需信任 Z3 给出的浮点轨迹。没有证明求解器编码不会漏解，也没有证明任何硬件二进制等价于该模型。
+## Encoding and proof scope
+
+[Encode.lean](../Encode.lean) uses quantifier-free linear integer arithmetic, with intermediate values in units of $1/D$. For spacing $d=2^j$ with $j>0$, it computes $\lfloor(x+d/2)/d\rfloor$, subtracts one when $x\bmod(2d)=d/2$, then multiplies by $d$. This implements ties-to-even. Spacing is one for integers below $2^{24}$ and $2^j$ on $[2^{23+j},2^{24+j})$.
+
+For a representable prefix $a$ and increment $v\ge0$, the rounded sum is at most $a+2v$ because $a$ itself is a candidate within distance $v$. Thus the local prefix is at most 2. Nonnegative reduction nodes and tile totals are bounded by the required final total. These observations motivate the intermediate limit of $2D$ in the encoding.
+
+[Model.lean](../Model.lean) independently recomputes rounding in units of $2^{-80}$ from quotient, remainder and parity. [The Python reference](../tests/reference.py) uses binary32 packing after each operation. The following proofs have different scopes.
+
+| Source | Scope |
+|---|---|
+| [ReusableCDF](../ReusableCDF.lean) | Boundary checks characterize the full grid for an ordered, in-range implementation. Pointwise bounds also imply bounds on cumulative probability. |
+| [Limits](../Limits.lean) and [Specialize](../Specialize.lean) | Per-token and total variation bounds under explicit assumptions, with those assumptions discharged for a reference that rounds each boundary once. |
+| [Floor](../Floor.lean) | A quantization lower bound for samplers driven by one uniform 24-bit draw. |
+| [Mathlib theory](../theory/Sampling.lean) | Real-valued laws for filtering, rejection sampling and Gumbel races, plus the exponential enclosure for logits. |
+
+The project checks individual witnesses without trusting Z3's intermediate values. Completeness of the SMT encoding and equivalence to a device binary remain separate proof obligations.

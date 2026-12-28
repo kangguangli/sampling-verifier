@@ -13,8 +13,7 @@ if [ "${1:-}" = "--theory" ]; then
     args=()
     if [ -n "${LEAN_PACKAGES_JSON:-}" ]; then args+=("--packages=$LEAN_PACKAGES_JSON" "--no-cache"); fi
     lake "${args[@]}" --wfail build
-    # Each target imports Mathlib into its own environment. Load them in
-    # sequence so the checker does not map four copies concurrently.
+    # Each checker imports Mathlib. Run them sequentially to limit peak memory.
     for module in Sampling.CDF Sampling.Filters Sampling.Laws Sampling.GumbelRace Sampling.ExpBounds; do
         lake "${args[@]}" env leanchecker -v "$module"
     done

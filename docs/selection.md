@@ -1,53 +1,76 @@
-# 筛选边界与 Gumbel-Max
+# Test decisions near a numerical boundary
 
-以下命令各自产生一个新的目录，保存 SMT-LIB 约束、求解结果和 Lean 证书。建议先在 CPU 上求解，再按需回放。所有数值样例均为合成输入。
+[Sampling Verifier](../README.md) · English · [简体中文](selection.zh-CN.md)
+
+A tiny rounding error can change which tokens survive a filter. This guide asks **which numerical choice changed the decision**. The [audit workflow](workflow.md) separately tests whether the observed decision violates the kernel's declared contract.
+
+## Run the five searches
+
+Run from the repository root with Lean, Lake and Z3. Each command needs a fresh output directory. You may append `TIMEOUT_MS` and then `SEED` after the output directory. The defaults are 20,000 ms and 0.
 
 ```sh
 lake exe samplecheck topk 4 2 out/k
 lake exe samplecheck topp 4 out/p
 lake exe samplecheck minp 3 12582912 out/m
 lake exe samplecheck gumbel 2 10000000 out/g
-python3 tools/selection_replay.py out/{k,p,m,g}/result.json --device cpu --adapter torch
+lake exe samplecheck reject out/r
 ```
 
-这些搜索的目标是找到选择结果改变的输入。CERTIFIED_SENSITIVITY 说明两种明确的计算语义在该输入上给出了不同掩码。是否算实现缺陷，还要看算子约定采用哪种语义。求解默认限时 20 秒，可在输出目录后附加毫秒数和种子。超时返回 UNKNOWN。
+A `CERTIFIED_SENSITIVITY` result means Lean checked that the two specified calculations produce different masks for the same input. It does not tell you which calculation an API promises. Check the contract before calling the difference a bug. The result directory contains the query and outcome. A certified example also contains `Witness.lean` and `proof.log`.
 
-## Top-K
+The examples below use archived inputs. Fresh searches may return different witnesses. All token IDs start at zero.
 
-给定 N 和 K，要求 0 < K < N。N 个未排序的非负分数以 2⁻²⁴ 为单位，精确和为 1。无需指定要发生并列的位置。排名按较大分数优先，同分时按较小下标优先。
+## How rounding creates Top-K ties
 
-[这个例子](../examples/topk/result.json)中，原始 FP32 值的前两名是位置 2 和 3。在比较前转为 BF16，位置 1 和 3 都变为 0.25，较小下标 1 取代了 3。若输入接口已声明为 BF16，必须以实际收到的 BF16 值建立参考。若承诺按 FP32 排名，则要检查内部是否存在有损转换。
+For `topk N K`, the solver chooses N unsorted nonnegative scores on a 2⁻²⁴ grid with sum one. The search requires `0 < K < N`. Higher scores rank first and smaller IDs break ties.
 
-## Top-P
+In the [archived case](../examples/topk/result.json), the FP32 top two are tokens 2 and 3. Converting to BF16 before ranking makes tokens 1 and 3 tie at 0.25, so token 1 replaces 3. If the API accepts BF16, compute the reference from those BF16 inputs. An API that promises FP32 ranking requires a different check.
 
-给定 N，搜索非增、精确归一、可由 FP32 表示的二进制有理概率以及阈值。概率分母为 2²⁵，阈值分母为 2²⁴。目标是在精确前缀和 FP32 顺序累加之间找到保留集合的差异。当前项的左边界严格小于阈值时保留该项。零质量项不计入支持集。
+## How half a grid step changes Top-P by 25%
 
-[这个例子](../examples/topp/result.json)中，前 3 项的精确总和为 25165827 / 2²⁵，阈值为 25165828 / 2²⁵。精确结果仍需第 4 项。FP32 的前三项顺序和舍入到了阈值上，因而只保留前三项。若重新归一化，两种分布的 TV 差等于被去掉的那一项，约 25%。这是一条特定构造输入上的条件性结论。
+`topp N` searches sorted, nonincreasing probabilities with denominator 2²⁵ and a cutoff with denominator 2²⁴. Every probability must be exactly representable in binary32. A positive item is retained if the cumulative mass **before** it is strictly below the cutoff.
 
-若被测算子从 logits 开始，转换成 log 概率后要用实际输入的位模式重算 Softmax 参考。直接拿概率行的证书判定 logits 实现可能出错。
+In the [archived case](../examples/topp/result.json), the first three items sum to 25,165,827 / 2²⁵. The cutoff is 25,165,828 / 2²⁵. The exact prefix is short by 2⁻²⁵, so the fourth item must be retained. Sequential FP32 addition rounds the prefix up to the cutoff and discards that item. After renormalization, the total variation distance equals the discarded mass, about 25%.
 
-## Min-P
+The audit also supports `ties = all` for implementations that keep the whole boundary tie group. The solver example uses the shortest crossing prefix. When the device starts from logits, use the actual rounded logits to recompute the reference distribution.
 
-给定 N 和阈值分子 m，1 ≤ m ≤ 2²⁴。输入按概率降序，和为 2²⁴，最大值是首项。比较精确的 m × max(p) / 2²⁴ 与乘积先按 binary32 舍入再筛选的结果，保留条件为大于等于阈值。
+## How a rounded Min-P threshold retains another token
 
-[这个例子](../examples/minp/result.json)中 m / 2²⁴ = 0.75。以 2⁻²⁴ 为单位，数学阈值为 5033162.25，FP32 阈值为 5033162。最后一项恰好等于舍入阈值。因此它会在规定 FP32 乘法的实现中被保留。
+`minp N M_NUM` takes a multiplier `M_NUM / 2²⁴` with `1 ≤ M_NUM ≤ 2²⁴`. The solver chooses descending weights with sum 2²⁴. A token with positive mass survives if its probability is greater than or equal to the multiplier times the maximum probability.
 
-## Gumbel-Max
+In the [archived case](../examples/minp/result.json), the multiplier is 0.75. In units of 2⁻²⁴, the exact cutoff is 5,033,162.25 and the FP32 cutoff is 5,033,162. The last token equals the rounded cutoff. Retaining it agrees with a contract that specifies FP32 multiplication.
 
-两个 token 的权重比为整数 r:1，2 ≤ r ≤ 8。两个随机数分别取自 1..2²⁴−1 除以 2²⁴。搜索同时改变两个随机点，比较原始值和加下限 1 / FLOOR_DEN 之后的赢家。按较小下标打破平局。
+## How clamping changes a Gumbel-Max winner
 
-对正数 u、v < 1，第二个 token 胜出等价于 u < vʳ。可以把这个条件写成整数不等式，避免在 SMT 中近似 log。实数等价关系由 [second_wins](../theory/Sampling/GumbelRace.lean) 证明。
+`gumbel RATIO FLOOR_DEN` compares two weights in the ratio $r:1$, with integer $2\le r\le8$. It searches two positive 24-bit draws $u,v$ below one. The variant clamps each draw from below at `1 / FLOOR_DEN`. Ties go to token zero.
 
-[这个例子](../examples/gumbel/result.json)取 r = 2、u = 1 / 2²⁴、v = 5305 / 2²⁴。在 u 上应用 10⁻⁷ 的下限后，赢家由 1 变为 0。只说明给定随机点对截断敏感。没有证明设备 RNG 能生成这对随机点，也没有量化完整分布的偏差。
+The [real-valued theorem](../theory/Sampling/GumbelRace.lean) shows that the second token wins exactly when $u<v^r$. The solver can compare integer powers without approximating logarithms.
 
-## 拒绝采样
+The [archived pair](../examples/gumbel/result.json) has $r=2$, $u=1/2^{24}$ and $v=5305/2^{24}$. Clamping at 10⁻⁷ changes the winner from 1 to 0. Reachability of that pair under a device's random stream and the overall distribution error need separate tests.
 
-`lake exe samplecheck reject out/r` 搜索双词分布的候选概率 p、草稿概率 q 和接受随机数 u。三者都在 24 位网格上。严格的比较规则为 u × q < p。因 p 可精确表示，只有精确乘积低于 p 而舍入到 p 时才可能改变判定。约束根据 p 下方的浮点间距构建半个 ULP 的区间，包含偶数舍入的并列条件。Lean 用实际乘法和舍入复判。
+## When a strict rejection decision flips
 
-在[归档输入](../examples/reject/Witness.lean)中，以 2²⁴ 为分母，p、q、u 的分子依次为 902113、14433340、1048610。精确乘积在 2⁻⁴⁸ 单位下只比阈值小 8。精确比较接受，FP32 比较拒绝。是否超过预算还要结合后续抽样结果判断。
+`reject` searches a target probability $p$, a draft probability $q$ and an acceptance draw $u$ on the 24-bit grid. With the strict rule $u q < p$, rounding can change acceptance when the exact product is below $p$ but rounds up to $p$. The solver uses the spacing immediately below $p$ and handles ties-to-even. Lean replays the multiplication and rounding.
 
-## 接入真实实现
+In the [archived case](../examples/reject/Witness.lean), the numerators of $p,q,u$ are 902113, 14433340 and 1048610. The exact product falls short by just 8 units of 2⁻⁴⁸. Exact comparison accepts and FP32 comparison rejects. The full chain audit also checks the accepted prefix and the final draw.
 
-`tools/selection_replay.py` 接受 `--adapter module:function`。函数接收 (family, values, parameter)，返回与输入同设备同形状的布尔向量。Top-K 对应分数和 K，Top-P、Min-P 对应概率和阈值，Gumbel-Max 对应两个给定随机数和 (ratio, floorDen)。自定义适配器只在本地执行受信任代码。
+## Replay the masks
 
-脚本对照 result.json 中随证书归档的两种掩码，报告实际结果与哪一个一致。复核证书可使用 `lake env lean examples/topp/Witness.lean`。修改输入必须重新生成并检查证书。生产实现如果不能注入 coin，就单独评估支持集、频数和置信区间。
+The following example needs Python 3.11+ and PyTorch. Use only result files that contain certified witnesses. You can also substitute `out/k/result.json` and the other files produced above.
+
+```sh
+python3 tools/selection_replay.py examples/topk/result.json examples/topp/result.json examples/minp/result.json examples/gumbel/result.json examples/reject/result.json --device cpu --adapter torch
+lake env lean examples/topp/Witness.lean
+```
+
+A custom `--adapter module:function` implements `select(profile, values, parameter)`. It returns a Boolean tensor with the same shape and device as `values`. The script compares it with both archived masks.
+
+| `profile` | `values` | `parameter` | Mask |
+|---|---|---|---|
+| `topK` | Scores | K | Selected tokens |
+| `topP` | Sorted probabilities | Probability cutoff | Retained tokens |
+| `minP` | Sorted probabilities | Multiplier | Retained tokens |
+| `gumbel` | Two uniform draws | `(ratio, floor_den)` | Winner |
+| `reject` | `[p, q]` | Acceptance draw | `[accept, reject]` |
+
+For a device with an internal random stream, use the [frequency contract](validation.md). A fixed-draw comparison assumes that the adapter can inject those draws.

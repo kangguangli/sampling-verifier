@@ -1,55 +1,88 @@
-# 从计算顺序生成约束与证明
+# Check a sampling design before writing a kernel
 
-这组命令面向分块逆 CDF。它们不读取 kernel 源码。调用方声明计算步骤，Lean 按描述构建比较条件和有界整数约束。设备验证可以完全跳过这一步。
+[Sampling Verifier](../README.md) · English · [简体中文](schedule.zh-CN.md)
 
-## 计划字段
+Use a **schedule** to specify the arithmetic of a tiled inverse CDF sampler. You can simulate a particular draw, prove a budget for every draw on a fixed row, or ask a solver to find a failing row. These commands use your description of the arithmetic. To test an implementation without specifying its internals, use a [black-box audit](workflow.md).
 
-以下是[可运行计划](../examples/grid/plan.json)的含义。所有字段均须显式给出。
+Run the commands from the repository root with Lean and Lake installed. Only the search step needs Z3.
 
-| 字段 | 解释 |
-|---|---|
-| size、tile | 逻辑词表与每块元素数，允许非二次幂与不完整尾块。1 ≤ tile ≤ size |
-| bits | 权重的分母指数 B，取 24 到 40。原始权重为整数除以 2ᴮ，精确和为 1 |
-| input | 实收类型。权重必须能用它精确表示 |
-| cast | 收到输入之后的内部转换 |
-| reduce、scan | 计算块质量与块内前缀的类型，操作数在进入各自阶段时转换，每次相加后舍入 |
-| reduction、prefix | 各自选择 linear 或 tree。前者从左向右相加，后者相邻配对，奇数个时保留最后一项。树形的每个前缀按该前缀自身的树计算 |
-| target | unit 使用 k/2²⁴，scaled 用计算所得总量乘以该随机数并按 FP32 舍入一次 |
-| fallback | 扫描漏选时，last_positive 使用当前块中转换后最后一个正权重项，row_end 使用词表末项 |
-| budget | 非负整数格点位移。原始权重为零的 token 始终禁选 |
+## Compare two fallback policies
 
-四个类型都可以使用 fp32、fp16、bf16。采用最近偶数舍入，包含 FP16 次正规数。模型未启用次正规数清零。输入为归一化的非负概率，未延伸到任意实数运算或 NaN。
-
-块总量从左到右按 reduce 类型累加。先选取累计量严格越过目标的首块，若没有则使用最后一个质量为正的块。块内将块前质量转换到 scan 精度，分别与每个局部前缀相加并舍入。取严格越过目标的首个转换后正权重项。加法顺序不同可能导致块级命中而没有任何局部命中。若所有块质量都下溢为零，解释器从第一个块开始，保留其显式回退行为。这类退化情形需要单独比对实现。
-
-早期的 [solve 模型](model.md) 使用先减块前质量、再与局部前缀比较的顺序。两种计算顺序在实数上等价，有限精度下可能不同。选择与待测实现一致的接口。
-
-## 三种查询
-
-在仓库根目录运行。
+The [five weights](../examples/grid/weights.json) are integer numerators with denominator 2²⁵. Compare the [last positive token in the tile](../examples/grid/plan.json) with the [last index in the row](../examples/grid/row-end.json).
 
 ```sh
 lake build
-lake exe samplecheck synthesize examples/grid/row-end.json out/search 20000 17
-lake exe samplecheck cover examples/grid/plan.json examples/grid/weights.json out/covered
-lake env lean out/covered/Witness.lean
+lake exe samplecheck cover examples/grid/plan.json examples/grid/weights.json out/positive
+lake env lean out/positive/Witness.lean
 ```
 
-- `synthesize` 把计划展开到 QF_LIA，搜索全部权重和随机数。程序同时检查零概率禁选及位移预算，任意一项失败即可生成反例。对 scaled 模式，把 k 拆成 24 个比特选择常数倍数，保留精确乘积后再舍入。不同前缀的舍入结果可能倒退，因此直接选择首次命中。模型可用 `samplecheck reprove out/search out/rechecked` 从数值重新生成证书。求解成功返回 0，超时返回 3。UNSAT 只代表求解器在编码域内的判断。
-- `cover` 接收一个整数权重数组。返回 0 并输出 ALL_COINS 表示该行全部正 24 位随机点的证明已经通过。返回 2 表示找到反例，实际输出、参考和差距均经 Lean 核验。非法输入或证书错误返回 1。
-- `simulate` 支持按行重算权重与给定 k。每行报告返回位置、严格参考、位移、路径、总量与目标。后两者分别以 2⁻ᴮ 与 2⁻⁽ᴮ⁺²⁴⁾ 为单位。
+`ALL_COINS` means Lean proved both properties for every integer `1 ≤ k < 2²⁴`. The output has positive original weight and its displacement is at most the configured budget.
+
+```sh
+lake exe samplecheck cover examples/grid/row-end.json examples/grid/weights.json out/row-end
+```
+
+This run exits with code 2. The output has `status = CERTIFIED` and `verdict = NO_SUPPORT`. At the largest legal draw the tile mass crosses the target, but its last rounded prefix only equals the target. The fallback returns token 4. Its weight is zero, so even a one-step budget cannot admit it.
+
+To inspect that draw, write one JSON object per line. The standalone `cover` command takes just the weights array. The `simulate` command also needs the draw numerator `k`.
 
 ```sh
 printf '%s\n' '{"weights":[33554428,1,1,2,0],"k":16777215}' > rows.jsonl
 lake exe samplecheck simulate examples/grid/row-end.json rows.jsonl
 ```
 
-在这行输入上，末项回退返回 4，严格参考为 3。尽管只需要一格位移，零概率禁选单独失败。
+The trace reports `observed`, `reference`, `gap`, `block`, `fallback` and `status`. Divide `total` by 2ᴮ and `target` by 2⁽ᴮ⁺²⁴⁾ to recover their physical values.
 
-## 为什么可以覆盖未逐点运行的随机数
+## Describe the arithmetic
 
-[Schedule.lean](../Schedule.lean) 在输入固定后产生比较树，所有分支只比较一个单调目标与常数。即使树形前缀本身不单调，这个性质仍成立。[GridCover.lean](../GridCover.lean) 证明 FP32 目标舍入单调，再用分支阈值把整数随机点区间一分为二。
+All fields are required for a standalone schedule. The example below uses a unit target to keep the search small. Save it as `unit-plan.json`.
 
-搜索程序提出分割点，验证器检查它两侧的相邻值。这样不需要信任二分搜索本身。叶子在一个区间内只返回一个位置。该位置有正权重，且区间两端都在预算内，则中间所有点也在预算内。定理 `Schedule.all_coins` 把上述条件组合成对 1 ≤ k < 2²⁴ 的全称命题。失败时会从违规区间取一个端点，再单独做具体反例证明。
+```json
+{
+  "size": 5, "tile": 5, "bits": 25,
+  "input": "fp32", "cast": "fp32", "reduce": "fp32", "scan": "fp32",
+  "reduction": "tree", "prefix": "linear", "target": "unit",
+  "fallback": "row_end", "budget": 1
+}
+```
 
-这个证明没有假设求解器完整性。证明对象是给定权重下的解释器。硬件二进制与解释器的等价关系、其他权重、不同调度和整个随机源分布需要各自的证据。
+| Field | Meaning |
+|---|---|
+| `size`, `tile` | Vocabulary size and tile width. Any width from 1 through `size` is valid. A short final tile uses only its remaining entries. |
+| `bits` | Denominator exponent B, from 24 to 40. Nonnegative integer numerators must sum to 2ᴮ. |
+| `input`, `cast` | Each probability must be exactly representable in `input`. The sampler then converts it to `cast`. |
+| `reduce`, `scan` | Formats for tile masses and local prefixes. Each stage converts its operands and rounds each addition. |
+| `reduction`, `prefix` | `linear` adds left to right. `tree` combines adjacent pairs and carries an unpaired tail forward. Each tree prefix reduces only the entries in that prefix. |
+| `target` | `unit` uses k/2²⁴. `scaled` multiplies that value by the computed total and rounds the product once to FP32. |
+| `fallback` | On a local miss, `last_positive` picks the last token with positive post-cast weight in the winning tile. `row_end` picks the final vocabulary index. |
+| `budget` | Maximum integer displacement along the probability axis. The support check always applies. |
+
+The four format fields accept `fp32`, `fp16` and `bf16`. The model uses round-to-nearest, ties-to-even, including FP16 subnormals. It models finite, nonnegative probabilities and preserves subnormals. It does not model NaNs or hardware flush-to-zero modes.
+
+Tile masses accumulate left to right in `reduce` precision. The sampler selects the first tile whose cumulative mass strictly exceeds the target. If none crosses, it uses the last tile with positive mass. If every tile mass vanishes, the interpreter starts with tile zero.
+
+The sampler converts the preceding tile mass sum to `scan` precision, adds it to each local prefix, and rounds. The first post-cast positive item whose resulting prefix strictly exceeds the target wins. The [two-level model](model.md) instead subtracts the preceding mass from the target. The two expressions agree in real arithmetic and can round differently.
+
+## Search all weights in a bounded domain
+
+```sh
+lake exe samplecheck synthesize unit-plan.json out/search 20000 17
+```
+
+The last two arguments give the Z3 timeout in milliseconds and the seed. The compiler emits quantifier-free linear integer arithmetic. It encodes either a zero-weight output or a displacement beyond budget as a failure. For a scaled target, the 24 bits of `k` select constant multiples of the total. This keeps the product exact until rounding.
+
+After a `CERTIFIED` result, regenerate the certificate from its numeric fields.
+
+```sh
+lake exe samplecheck reprove out/search out/rechecked
+```
+
+`synthesize` returns 0 for a certified witness or a solver result of `UNSAT`. Check `result.json` to distinguish them. `UNKNOWN` returns 3 and can indicate a timeout. An invalid input or certificate error returns 1. Neither solver outcome establishes a general Lean proof.
+
+## Why checking intervals covers every draw
+
+For fixed weights, [Schedule.lean](../Schedule.lean) builds a decision tree of comparisons between a monotone target and constant thresholds. Individual rounded prefixes can decrease. The proof only needs monotonicity in the draw.
+
+[GridCover.lean](../GridCover.lean) proves that FP32 target rounding is monotone. At each branch the checker validates the proposed split at its two neighbors. Every draw in a leaf interval returns the same token. Positive weight and the displacement bounds at the two endpoints establish the contract throughout the interval.
+
+[The example certificate](../examples/grid/Witness.lean) applies `Schedule.all_coins` to one row and one schedule. Other rows, arithmetic schedules and device binaries require separate evidence.
