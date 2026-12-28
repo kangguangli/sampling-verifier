@@ -33,19 +33,24 @@ def ceil(x):
     return -(-x.numerator // x.denominator)
 
 
-def grid_report(weights, bits):
+def grid_report(weights, bits, grid="full"):
     """Exact inverse CDF counts; no enumeration of the 2**bits states."""
     p = law(weights)
     if type(bits) is not int or bits < 0:
         raise ValueError("bits must be a nonnegative integer")
+    if grid not in ("full", "open") or (grid == "open" and bits == 0):
+        raise ValueError("grid must be full or open, with a nonempty state space")
     m, prefix, last = 1 << bits, F(0), 0
+    states = m if grid == "full" else m-1
     counts = []
     for x in p:
         prefix += x
         cut = ceil(m * prefix)
+        if grid == "open":
+            cut = max(0, cut-1)
         counts.append(cut - last)
         last = cut
-    q = [F(n, m) for n in counts]
+    q = [F(n, states) for n in counts]
     return {
         "counts": counts,
         "probabilities": q,
@@ -115,10 +120,9 @@ def adaptive_draw(weights, coin, estimates, radii):
     remaining = coin * sum(estimates)
     error = coin * sum(radii)
     for i, (w, h, e) in enumerate(zip(weights, estimates, radii)):
-        if not w:
-            continue
-        # Certify the complete residual interval lies within the true weight.
-        if safe_hit(remaining, error, w):
+        # Certify ownership using the lower bound on the mass. This is the
+        # same guard used in CertifiedAdaptive.fast and needs no exact weight.
+        if remaining-error >= 0 and remaining+error < h-e:
             return i, False
         if remaining - error >= h + e:
             remaining -= h

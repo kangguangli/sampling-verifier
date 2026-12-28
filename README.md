@@ -14,6 +14,14 @@ Sampling Verifier checks whether a token sampler respects its probability distri
 | Can I discover which outcomes to test without choosing an event first? | [Learn an event and freeze it before confirmation](docs/events.md) |
 | What does a failure mean, and can I reproduce it? | [Read verdicts, choose budgets and replay recorded data](docs/validation.md) |
 
+## End-to-end numerical and random-source error
+
+The [proof guide](docs/end_to_end.md) separates implementation error from RNG
+quantization, proves same-coin mismatch and per-token bounds, handles the actual
+open grid, and connects a certified adaptive CDF to the distribution bounds.
+The [800-row report](examples/end_to_end/report.md) covers both grid conventions.
+Run `python3 -m tools.error_budget --check` to verify report reproducibility.
+
 ## How black-box event discovery works
 
 ```mermaid

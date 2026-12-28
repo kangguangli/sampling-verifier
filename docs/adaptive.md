@@ -1,10 +1,13 @@
 # Adaptive CDF and finite random-bit budgets
 
+See the [end-to-end proof guide](end_to_end.md) for the complete algorithm proof,
+open-grid corrections, mismatch bounds and executable error reports.
+
 ## Scope and objective
 
 AdaptiveCDF.lean proves conditional interval safety and composes the existing
 Limits.one_token theorem with a relative budget. tools/adaptive.py is an exact
-rational reference, not a GPU kernel. No theorem here identifies an actual
+rational reference. No theorem here identifies an actual
 device reduction with this model or proves its IEEE rounding bound.
 
 The target is P_i = w_i / sum(w) for finite nonnegative supplied weights.
@@ -23,10 +26,10 @@ Forward ownership requires 0 <= lo and hi < weight. Reverse ownership requires
 0 < lo and hi <= weight. forward_hit, reverse_hit and the two skip theorems
 prove these implications. An inconclusive enclosure must request refinement.
 
-For a nonnegative sum with verified tree depth d, nearest rounding and no
+For a nonnegative sum with verified tree depth d, nearest rounding, d*u < 1, and no
 underflow or overflow, standard analysis gives gamma_d=d*u/(1-d*u).
 The absolute error is at most gamma_d*exact_sum, or
-gamma_d/(1-gamma_d)*computed_sum. This analytic estimate is a prerequisite,
+gamma_d/(1-gamma_d)*computed_sum when gamma_d < 1. This analytic estimate is a prerequisite,
 not a formalized floating-point theorem in this contribution. Real hardware
 needs its reduction tree, casts, subnormals and compiler transformations checked.
 Bounds must be rounded outward. Compensated subtraction needs its own local
@@ -81,7 +84,7 @@ Never selectively discard an ambiguous prefix and redraw without proof.
 lazy_sample implements this reference using exact rational arithmetic.
 cell_owned proves the local enclosure implication. Almost-sure termination
 follows mathematically because only finitely many boundaries exist and an
-independent fair U equals one with probability zero. This probability-space
+independent fair U equals any given boundary with probability zero. This probability-space
 argument is documented, not formalized in Lean by this PR.
 
 For K positive tokens, the chance a true random cell needs more bits after b
