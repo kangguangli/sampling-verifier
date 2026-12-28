@@ -13,5 +13,9 @@ if [ "${1:-}" = "--theory" ]; then
     args=()
     if [ -n "${LEAN_PACKAGES_JSON:-}" ]; then args+=("--packages=$LEAN_PACKAGES_JSON" "--no-cache"); fi
     lake "${args[@]}" --wfail build
-    lake "${args[@]}" env leanchecker -v Sampling.CDF Sampling.Filters Sampling.Laws Sampling.GumbelRace
+    # Each target imports Mathlib into its own environment. Load them in
+    # sequence so the checker does not map four copies concurrently.
+    for module in Sampling.CDF Sampling.Filters Sampling.Laws Sampling.GumbelRace; do
+        lake "${args[@]}" env leanchecker -v "$module"
+    done
 fi
