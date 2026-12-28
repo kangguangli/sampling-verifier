@@ -2,7 +2,7 @@
 
 [Sampling Verifier](../README.md) · English · [简体中文](events.zh-CN.md)
 
-A sampler can pass tests for a particular token or for repeated IDs while violating a different event. This audit searches for the largest discrepancy over sets of outcomes in each single position and each pair of positions. It freezes those sets before looking at a separate capture.
+A sampler can pass tests for a particular token or for repeated IDs while violating a different event. The [workflow diagram](../README.md#how-black-box-event-discovery-works) shows how the verifier uses one capture to choose an event for each position and each pair of positions, then checks those events on a second capture.
 
 ## Where the reference comes from
 

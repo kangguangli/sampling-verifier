@@ -14,6 +14,25 @@ Sampling Verifier 检查有限精度下的采样结果是否符合目标分布�
 | 不预先指定检查哪个 token 或结果组合，能自动发现吗？ | [学习事件，冻结后用独立样本复核](docs/events.zh-CN.md) |
 | 如何解释和复现失败？ | [判定结果、误差预算和历史数据回放](docs/validation.zh-CN.md) |
 
+## 黑盒验证如何自动发现偏差
+
+```mermaid
+flowchart TB
+    spec["人工定义采样规格<br/>和合法输入域"] --> inputs["自动生成测试输入"]
+    inputs --> reference["计算数学参考分布"]
+    inputs --> kernel["运行真实 Kernel<br/>采集发现阶段样本"]
+    reference --> learn["Lean 自动选出<br/>偏差最大的事件"]
+    kernel --> learn
+    learn --> freeze["冻结选中的事件"]
+    freeze --> confirm["用独立随机样本再次验证"]
+    confirm --> result["统计判定与 Lean 证书"]
+
+    classDef focal fill:#dbeafe,stroke:#2563eb,color:#172554,stroke-width:2px
+    class learn focal
+```
+
+第一批样本用来发现值得检验的事件。例如，Lean 可以选出一组出现频率高于独立抽样预期的 token 对。先冻结这组 token 对，再对相同输入分布独立采样。[事件验证指南](docs/events.zh-CN.md)介绍了 `learn`、`check`、`verify` 的用法和证书的证明范围。
+
 ## 从五个 token 开始
 
 安装 [Lean 和 Lake](https://lean-lang.org/install/)。仓库通过[工具链文件](lean-toolchain)指定 Lean 4.35.0。请在仓库根目录运行命令，每次使用新的输出目录。

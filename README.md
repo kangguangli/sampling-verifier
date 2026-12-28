@@ -14,6 +14,25 @@ Sampling Verifier checks whether a token sampler respects its probability distri
 | Can I discover which outcomes to test without choosing an event first? | [Learn an event and freeze it before confirmation](docs/events.md) |
 | What does a failure mean, and can I reproduce it? | [Read verdicts, choose budgets and replay recorded data](docs/validation.md) |
 
+## How black-box event discovery works
+
+```mermaid
+flowchart TB
+    spec["Define the sampling law<br/>and valid inputs"] --> inputs["Generate test inputs"]
+    inputs --> reference["Compute the reference<br/>distribution"]
+    inputs --> kernel["Run the kernel to collect<br/>discovery samples"]
+    reference --> learn["Lean selects the event<br/>with the largest gap"]
+    kernel --> learn
+    learn --> freeze["Freeze the selected event"]
+    freeze --> confirm["Test the event on<br/>independent samples"]
+    confirm --> result["Statistical decision<br/>and Lean certificate"]
+
+    classDef focal fill:#dbeafe,stroke:#2563eb,color:#172554,stroke-width:2px
+    class learn focal
+```
+
+The discovery samples determine which outcomes to test. For example, Lean can select a set of token pairs that occur together more often than independence predicts. Freeze that set before collecting fresh draws from the same input distribution. The [event guide](docs/events.md) shows how to run `learn`, `check` and `verify` and explains what the certificate covers.
+
 ## Start with five tokens
 
 Install [Lean and Lake](https://lean-lang.org/install/). The [toolchain file](lean-toolchain) pins Lean 4.35.0. Run the following commands at the repository root. Give each run a fresh output directory.
